@@ -14,7 +14,41 @@ target/debug/api2mcp examples/collection.json --allow health
 
 Each command starts a separate server and waits for newline-delimited JSON-RPC on stdin. For an MCP client, set the command to the absolute binary path and supply the remaining arguments individually, using an absolute definition path. Repeat `--allow` for each additional tool. Missing and ambiguous names stop startup. Use names of 1–128 ASCII letters, digits, dots, underscores or hyphens.
 
-After initialization, call `getPet` with `{"id":"42","fields":"name age"}` to request `GET /v1/pets/42?fields=name+age`. Successful responses are returned as text. Requests time out after 30 seconds. Redirects are disabled. Non-success responses produce a generic tool error. Responses must be UTF-8 and at most 1 MiB.
+After initialization, call `getPet` with `{"id":"42","fields":"name age"}` to request `GET /v1/pets/42?fields=name+age`. Requests time out after 30 seconds. Redirects are disabled. Non-success responses produce a generic tool error. Responses must be UTF-8 and at most 1 MiB.
+
+## Multiple APIs
+
+Run `target/debug/api2mcp --config examples/apis.yaml` to expose `pets.getPet` and `monitoring.health`. The same configuration works with the remote transport flags below. Use YAML or JSON and resolve definition paths relative to the configuration file.
+
+```yaml
+apis:
+  - name: pets
+    file: pets.yaml
+    allow: [getPet]
+    base_url: https://pets.example.com/v1
+    token_env: PETS_TOKEN
+  - name: monitoring
+    file: collection.json
+    allow: [health]
+```
+
+Each entry needs a unique name (ASCII letters, digits, underscores or hyphens), a file and a nonempty allow list. Qualified tool names may contain up to 128 characters. Use `keychain` and `account` together for a macOS credential. The monitoring API above remains anonymous. Keep individual API flags separate from `--config`. A configuration error stops the entire server at startup.
+
+## Tool results and confirmations
+
+Tools advertise an output schema. Read `structuredContent` for the result. The SDK also returns a JSON text representation.
+
+```json
+{"ok":true,"status":200,"data":{"id":"42","name":"Milo"}}
+```
+
+JSON responses are decoded, plain text is a string and an empty response becomes null. Errors set `isError` and include a message. The status is null when no HTTP status is available.
+
+```json
+{"ok":false,"status":null,"error":"Request not confirmed"}
+```
+
+GET runs immediately. POST, PUT, PATCH and DELETE require an MCP form confirmation for each call. Check the tool, method and destination path, select **confirm** and submit within 60 seconds. The prompt omits headers, query values and request bodies. Declining, dismissing, leaving the box unchecked or using a client without form support prevents the HTTP request. The client supplies the decision, so only grant access to trusted clients.
 
 ## Remote MCP with OpenCode
 
@@ -24,7 +58,7 @@ Set USER_TOKEN to a strong shared secret in the client and server environments. 
 target/debug/api2mcp examples/pets.yaml --allow getPet --listen 127.0.0.1:8787 --mcp-token-env USER_TOKEN
 ```
 
-Expose /mcp through an HTTPS reverse proxy to http://127.0.0.1:8787/mcp. Forward Authorization and set the upstream Host to 127.0.0.1:8787. The listener only accepts loopback addresses and rejects requests carrying an Origin header. Use a native client. The transport is stateless.
+Expose /mcp through an HTTPS reverse proxy to http://127.0.0.1:8787/mcp. Forward Authorization and set the upstream Host to 127.0.0.1:8787. The listener only accepts loopback addresses and rejects requests carrying an Origin header. Use a native client. Preserve Mcp-Session-Id and MCP-Protocol-Version, allow GET and POST, and disable buffering for server-sent events. Keep requests for a session on the same server instance.
 
 Add this to opencode.json, replacing the example hostname with your proxy hostname.
 
@@ -56,7 +90,7 @@ OpenCode expands the environment reference. All clients with this token can invo
 
 Pass `--token-env API_TOKEN` to read the token from the server environment, or `--keychain SERVICE --account ACCOUNT` to read a macOS generic password via /usr/bin/security. Keychain takes precedence when both are supplied. Lookup failure stops startup. Without either option requests are anonymous. Definition-level security schemes are ignored.
 
-A credential applies to every selected tool. Authenticated tools must share one HTTPS origin. Use a reviewed base URL. Keep secrets out of definitions, URLs and command arguments. The server masks literal token matches in successful responses, but an API can still return sensitive or transformed data to the client.
+Each API has its own credential. All authenticated tools within that API must share one HTTPS origin. Use a reviewed base URL. Keep secrets out of definitions, URLs and command arguments. The server masks literal token matches in successful responses, but an API can still return sensitive or transformed data to the client.
 
 Run `cargo test` for local stdio and loopback HTTP tests.
 

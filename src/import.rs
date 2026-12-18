@@ -1,9 +1,10 @@
-use crate::Args;
+use crate::config::ApiSpec;
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
 
 pub struct Operation {
     pub name: String,
+    pub auth: Option<reqwest::header::HeaderValue>,
     pub method: Method,
     pub base: Url,
     pub path: String,
@@ -37,6 +38,7 @@ fn operation(name: &str, method: &str, base: &str, path: &str) -> Result<Operati
     }
     Ok(Operation {
         name: name.into(),
+        auth: None,
         method: method.parse().unwrap(),
         base,
         path: path.into(),
@@ -61,7 +63,7 @@ impl Operation {
     }
 }
 
-fn openapi(doc: &Value, args: &Args, tools: &mut Vec<Operation>) -> Result<()> {
+fn openapi(doc: &Value, args: &ApiSpec, tools: &mut Vec<Operation>) -> Result<()> {
     for (path, item) in doc["paths"].as_object().ok_or("Missing paths")? {
         for (method, spec) in item.as_object().ok_or("Invalid path")? {
             let Some(name) = spec["operationId"].as_str() else {
@@ -126,7 +128,7 @@ fn openapi(doc: &Value, args: &Args, tools: &mut Vec<Operation>) -> Result<()> {
     Ok(())
 }
 
-fn postman(items: &Value, args: &Args, tools: &mut Vec<Operation>) -> Result<()> {
+fn postman(items: &Value, args: &ApiSpec, tools: &mut Vec<Operation>) -> Result<()> {
     for item in items.as_array().ok_or("Invalid collection")? {
         if let Some(children) = item.get("item") {
             postman(children, args, tools)?;
@@ -165,7 +167,7 @@ fn postman(items: &Value, args: &Args, tools: &mut Vec<Operation>) -> Result<()>
     Ok(())
 }
 
-pub fn load(doc: &Value, args: &Args) -> Result<Vec<Operation>> {
+pub fn load(doc: &Value, args: &ApiSpec) -> Result<Vec<Operation>> {
     let mut tools = vec![];
     if doc["openapi"].as_str().is_some_and(|v| v.starts_with("3.")) {
         openapi(doc, args, &mut tools)?;

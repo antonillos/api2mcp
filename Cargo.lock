@@ -69,6 +69,8 @@ dependencies = [
  "clap",
  "reqwest",
  "rmcp",
+ "schemars",
+ "serde",
  "serde_json",
  "serde_yaml_ng",
  "subtle",
@@ -1071,6 +1073,7 @@ dependencies = [
  "tokio-util",
  "tower-service",
  "tracing",
+ "url",
  "uuid",
 ]
 

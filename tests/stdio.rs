@@ -61,7 +61,7 @@ fn sends_encoded_request() {
         &base,
         json!({"id":"a/b","fields":"name age"}),
     );
-    assert_eq!(replies[3]["result"]["content"][0]["text"], "cat");
+    assert_eq!(replies[3]["result"]["structuredContent"]["data"], "cat");
     worker.join().unwrap();
 }
 
@@ -74,7 +74,7 @@ fn rejects_missing_path() {
         json!({}),
     );
     assert_eq!(
-        replies[3]["result"]["content"][0]["text"],
+        replies[3]["result"]["structuredContent"]["error"],
         "Missing path value"
     );
 }
@@ -88,7 +88,7 @@ fn imports_nested_collection_and_rejects_extra_arguments() {
         json!({"url":"other"}),
     );
     assert_eq!(
-        replies[3]["result"]["content"][0]["text"],
+        replies[3]["result"]["structuredContent"]["error"],
         "Unexpected argument"
     );
 }

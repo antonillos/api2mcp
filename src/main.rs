@@ -1,8 +1,11 @@
+mod config;
+#[cfg(test)]
+mod credential_tests;
 mod import;
 mod protocol;
 
 use clap::Parser;
-use reqwest::{Client, Url, header::HeaderValue, redirect};
+use reqwest::{Client, Url, redirect};
 use serde_json::Value;
 use std::{path::PathBuf, time::Duration};
 
@@ -15,9 +18,13 @@ struct Args {
     #[arg(long, requires = "listen")]
     mcp_token_env: Option<String>,
     /// Trusted OpenAPI document or Postman collection
-    file: PathBuf,
+    #[arg(required_unless_present = "config")]
+    file: Option<PathBuf>,
+    /// YAML or JSON file listing named APIs
+    #[arg(long, conflicts_with_all = ["file","allow","base_url","token_env","keychain","account"])]
+    config: Option<PathBuf>,
     /// Exact operation ID or Postman request name (repeatable)
-    #[arg(long, required = true)]
+    #[arg(long, required_unless_present = "config")]
     allow: Vec<String>,
     #[arg(long)]
     base_url: Option<String>,
@@ -31,51 +38,17 @@ struct Args {
     account: Option<String>,
 }
 
-fn credential(args: &Args) -> Result<Option<HeaderValue>, &'static str> {
-    let token = if let Some(service) = &args.keychain {
-        if !cfg!(target_os = "macos") {
-            return Err("Keychain requires macOS");
-        }
-        let output = std::process::Command::new("/usr/bin/security")
-            .args([
-                "find-generic-password",
-                "-s",
-                service,
-                "-a",
-                args.account.as_ref().unwrap(),
-                "-w",
-            ])
-            .output()
-            .map_err(|_| "Keychain unavailable")?;
-        if !output.status.success() {
-            return Err("Keychain lookup failed");
-        }
-        String::from_utf8(output.stdout)
-            .map_err(|_| "Invalid token")?
-            .trim_end_matches('\n')
-            .to_owned()
-    } else if let Some(name) = &args.token_env {
-        std::env::var(name).map_err(|_| "Token variable unavailable")?
-    } else {
-        return Ok(None);
-    };
-    if token.is_empty() || token.contains(char::is_whitespace) {
-        return Err("Invalid bearer token");
-    }
-    let mut value =
-        HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| "Invalid bearer token")?;
-    value.set_sensitive(true);
-    Ok(Some(value))
-}
-
 struct Server {
     tools: Vec<import::Operation>,
     client: Client,
-    auth: Option<HeaderValue>,
 }
 
 impl Server {
-    async fn call(&self, op: &import::Operation, args: &Value) -> Result<String, &'static str> {
+    fn prepare(
+        &self,
+        op: &import::Operation,
+        args: &Value,
+    ) -> Result<reqwest::Request, &'static str> {
         let input = args.as_object().ok_or("Expected an object")?;
         let mut url: Url = op.base.clone();
         let mut segments = url.path_segments_mut().map_err(|_| "Invalid URL")?;
@@ -116,12 +89,25 @@ impl Server {
         if let Some(body) = input.get("body") {
             request = request.json(body);
         }
-        if let Some(auth) = &self.auth {
+        if let Some(auth) = &op.auth {
             request = request.header("Authorization", auth.clone());
         }
-        let mut response = request.send().await.map_err(|_| "HTTP request failed")?;
-        if !response.status().is_success() {
-            return Err("API returned a non-success status");
+        request.build().map_err(|_| "Invalid HTTP request")
+    }
+
+    async fn execute(
+        &self,
+        op: &import::Operation,
+        request: reqwest::Request,
+    ) -> Result<(reqwest::StatusCode, Value), &'static str> {
+        let mut response = self
+            .client
+            .execute(request)
+            .await
+            .map_err(|_| "HTTP request failed")?;
+        let status = response.status();
+        if !status.is_success() {
+            return Ok((status, Value::Null));
         }
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| "Invalid API response")? {
@@ -131,39 +117,26 @@ impl Server {
             bytes.extend_from_slice(&chunk);
         }
         let mut result = String::from_utf8(bytes).map_err(|_| "Invalid API response")?;
-        if let Some(auth) = &self.auth {
+        if let Some(auth) = &op.auth {
             result = result.replace(&auth.to_str().unwrap()[7..], "[REDACTED]");
         }
-        Ok(result)
+        let data = if result.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&result).unwrap_or(Value::String(result))
+        };
+        Ok((status, data))
     }
 }
 
 #[tokio::main]
 async fn main() -> Result<(), &'static str> {
     let args = Args::parse();
-    let data = std::fs::read(&args.file).map_err(|_| "Cannot read definition")?;
-    let doc: Value = serde_yaml_ng::from_slice(&data).map_err(|_| "Invalid definition")?;
-    let tools = import::load(&doc, &args)?;
-    let auth = credential(&args)?;
-    if auth.is_some()
-        && tools
-            .iter()
-            .any(|t| t.base.scheme() != "https" || t.base.origin() != tools[0].base.origin())
-    {
-        return Err("Authenticated tools require a single HTTPS origin");
-    }
+    let tools = config::load(&args)?;
     let client = Client::builder()
         .redirect(redirect::Policy::none())
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|_| "Cannot initialize HTTP client")?;
-    protocol::serve(
-        Server {
-            tools,
-            client,
-            auth,
-        },
-        &args,
-    )
-    .await
+    protocol::serve(Server { tools, client }, &args).await
 }

@@ -1,0 +1,7 @@
+apis:
+  - name: pets
+    file: pets.yaml
+    allow: [getPet]
+  - name: monitoring
+    file: collection.json
+    allow: [health]

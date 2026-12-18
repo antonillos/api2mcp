@@ -17,7 +17,18 @@ use rmcp::{
         },
     },
 };
-use serde_json::Value;
+use serde_json::{Value, json};
+
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+struct Approval {
+    /// Confirm this REST request
+    confirm: bool,
+}
+rmcp::elicit_safe!(Approval);
+
+fn failure(error: &str, status: Option<u16>) -> CallToolResult {
+    CallToolResult::structured_error(json!({"ok":false,"status":status,"error":error}))
+}
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
 
@@ -39,11 +50,25 @@ impl ServerHandler for Api {
                 .tools
                 .iter()
                 .map(|op| {
-                    Tool::new(
+                    let mut tool = Tool::new(
                         op.name.clone(),
                         format!("{} {}", op.method, op.path),
                         Arc::new(op.schema.as_object().unwrap().clone()),
-                    )
+                    );
+                    tool.output_schema = Some(Arc::new(serde_json::Map::from_iter([
+                        ("type".into(), json!("object")),
+                        ("required".into(), json!(["ok", "status"])),
+                        (
+                            "properties".into(),
+                            json!({
+                                "ok":{"type":"boolean"},
+                                "status":{"type":["integer","null"]},
+                                "data":{},
+                                "error":{"type":"string"}
+                            }),
+                        ),
+                    ])));
+                    tool
                 })
                 .collect(),
         ))
@@ -52,7 +77,7 @@ impl ServerHandler for Api {
     async fn call_tool(
         &self,
         params: CallToolRequestParams,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let op = self
             .0
@@ -61,9 +86,32 @@ impl ServerHandler for Api {
             .find(|op| op.name == params.name)
             .ok_or_else(|| ErrorData::invalid_params("Unknown tool", None))?;
         let args = Value::Object(params.arguments.unwrap_or_default());
-        Ok(match self.0.call(op, &args).await {
-            Ok(text) => CallToolResult::success(vec![Content::text(text)]),
-            Err(error) => CallToolResult::error(vec![Content::text(error)]),
+        let request = match self.0.prepare(op, &args) {
+            Ok(request) => request,
+            Err(error) => return Ok(failure(error, None)),
+        };
+        if op.method != reqwest::Method::GET {
+            let prompt = format!(
+                "Allow {} to send {} to {}{}?",
+                op.name,
+                op.method,
+                request.url().origin().ascii_serialization(),
+                request.url().path()
+            );
+            let decision = context
+                .peer
+                .elicit_with_timeout::<Approval>(prompt, Some(std::time::Duration::from_secs(60)))
+                .await;
+            if !matches!(decision, Ok(Some(Approval { confirm: true }))) {
+                return Ok(failure("Request not confirmed", None));
+            }
+        }
+        Ok(match self.0.execute(op, request).await {
+            Ok((status, data)) if status.is_success() => {
+                CallToolResult::structured(json!({"ok":true,"status":status.as_u16(),"data":data}))
+            }
+            Ok((status, _)) => failure("API returned a non-success status", Some(status.as_u16())),
+            Err(error) => failure(error, None),
         })
     }
 }
@@ -92,8 +140,8 @@ pub async fn serve(server: Server, args: &Args) -> Result<(), &'static str> {
         move || Ok(api.clone()),
         LocalSessionManager::default().into(),
         StreamableHttpServerConfig::default()
-            .with_stateful_mode(false)
-            .with_json_response(true),
+            .with_stateful_mode(true)
+            .with_json_response(false),
     );
     let app = Router::new()
         .nest_service("/mcp", service)
