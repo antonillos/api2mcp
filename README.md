@@ -1,6 +1,6 @@
 # api2mcp
 
-Run selected REST operations as MCP tools over stdio. This is a synchronous prototype for trusted local definitions. Review the selected operations, destination and response data before connecting a client.
+Run selected REST operations as MCP tools over stdio or Streamable HTTP using the Rust MCP SDK (rmcp). Use trusted definitions and review the selected operations, destination and response data before connecting a client.
 
 ## Run
 
@@ -16,6 +16,35 @@ Each command starts a separate server and waits for newline-delimited JSON-RPC o
 
 After initialization, call `getPet` with `{"id":"42","fields":"name age"}` to request `GET /v1/pets/42?fields=name+age`. Successful responses are returned as text. Requests time out after 30 seconds. Redirects are disabled. Non-success responses produce a generic tool error. Responses must be UTF-8 and at most 1 MiB.
 
+## Remote MCP with OpenCode
+
+Set USER_TOKEN to a strong shared secret in the client and server environments. Start the server on the proxy host.
+
+```sh
+target/debug/api2mcp examples/pets.yaml --allow getPet --listen 127.0.0.1:8787 --mcp-token-env USER_TOKEN
+```
+
+Expose /mcp through an HTTPS reverse proxy to http://127.0.0.1:8787/mcp. Forward Authorization and set the upstream Host to 127.0.0.1:8787. The listener only accepts loopback addresses and rejects requests carrying an Origin header. Use a native client. The transport is stateless.
+
+Add this to opencode.json, replacing the example hostname with your proxy hostname.
+
+```json
+{
+  "mcp": {
+    "api2mcp": {
+      "type": "remote",
+      "url": "https://mcp.example.com/mcp",
+      "oauth": false,
+      "headers": {
+        "Authorization": "Bearer {env:USER_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+OpenCode expands the environment reference. All clients with this token can invoke every allowed tool. The server does not forward the incoming Authorization header to REST APIs. Configure a separate credential for outgoing requests if needed.
+
 ## Input subset
 
 - GET, POST, PUT, PATCH and DELETE. Tools can change remote data. Only enable operations you intend the client to execute.
@@ -23,7 +52,7 @@ After initialization, call `getPet` with `{"id":"42","fields":"name age"}` to re
 - Use whole-segment path placeholders and inline query parameters. Both take strings. The reserved argument `body` accepts arbitrary JSON for application/json request bodies. Schema validation, references, parameter overrides, header/cookie parameters and complex serialization are outside this subset.
 - Postman Collection v2.1.0 JSON with the canonical schema URL shown in examples/collection.json. Nested folders are supported. Select by exact request name. Use literal absolute URLs (string or url.raw) with simple unescaped paths, no query, headers or body. The override replaces the origin and prepends its path. Scripts, tests, inherited authentication, variables and saved examples are ignored. Scripts never run.
 
-## Bearer credentials
+## REST API bearer credentials
 
 Pass `--token-env API_TOKEN` to read the token from the server environment, or `--keychain SERVICE --account ACCOUNT` to read a macOS generic password via /usr/bin/security. Keychain takes precedence when both are supplied. Lookup failure stops startup. Without either option requests are anonymous. Definition-level security schemes are ignored.
 

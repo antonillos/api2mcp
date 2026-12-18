@@ -1,65 +1,129 @@
-use crate::Server;
-use serde_json::{Value, json};
-use std::io::{self, BufRead, Write};
+use crate::{Args, Server};
+use axum::{
+    Router,
+    extract::Request,
+    http::StatusCode,
+    middleware::{self, Next},
+    response::Response,
+};
+use rmcp::{
+    ErrorData, RoleServer, ServerHandler, ServiceExt,
+    model::*,
+    service::RequestContext,
+    transport::{
+        stdio,
+        streamable_http_server::{
+            StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+        },
+    },
+};
+use serde_json::Value;
+use std::sync::Arc;
+use subtle::ConstantTimeEq;
 
-fn error(id: &Value, code: i32, message: &str) -> Value {
-    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
-}
+#[derive(Clone)]
+struct Api(Arc<Server>);
 
-fn handle(server: &Server, line: &str, initialized: &mut bool) -> Option<Value> {
-    let Ok(req) = serde_json::from_str::<Value>(line) else {
-        return Some(error(&Value::Null, -32700, "Parse error"));
-    };
-    if req["jsonrpc"] != "2.0" || !req["method"].is_string() {
-        return Some(error(&Value::Null, -32600, "Invalid request"));
+impl ServerHandler for Api {
+    fn get_info(&self) -> ServerInfo {
+        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
     }
-    let method = req["method"].as_str()?;
-    let params = &req["params"];
-    let id = req.get("id")?;
-    let result = match method {
-        "initialize" => {
-            *initialized = true;
-            let version = params["protocolVersion"]
-                .as_str()
-                .filter(|v| matches!(*v, "2024-11-05" | "2025-03-26" | "2025-06-18"))
-                .unwrap_or("2025-11-25");
-            json!({"protocolVersion":version,"capabilities":{"tools":{}},
-                "serverInfo":{"name":"api2mcp","version":env!("CARGO_PKG_VERSION")}})
-        }
-        "ping" => json!({}),
-        _ if !*initialized => return Some(error(id, -32002, "Initialize first")),
-        "tools/list" => json!({"tools":server.tools.iter().map(|op|json!({
-            "name":op.name,"inputSchema":op.schema
-        })).collect::<Vec<_>>()}),
-        "tools/call" => {
-            let Some(op) = server
+
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(
+            self.0
                 .tools
                 .iter()
-                .find(|op| params["name"].as_str() == Some(op.name.as_str()))
-            else {
-                return Some(error(id, -32602, "Unknown tool"));
-            };
-            let response = server.call(op, params.get("arguments").unwrap_or(&json!({})));
-            json!({"isError":response.is_err(),"content":[{"type":"text","text":response.unwrap_or_else(String::from)}]})
-        }
-        _ => return Some(error(id, -32601, "Method not found")),
-    };
-    Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+                .map(|op| {
+                    Tool::new(
+                        op.name.clone(),
+                        format!("{} {}", op.method, op.path),
+                        Arc::new(op.schema.as_object().unwrap().clone()),
+                    )
+                })
+                .collect(),
+        ))
+    }
+
+    async fn call_tool(
+        &self,
+        params: CallToolRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let op = self
+            .0
+            .tools
+            .iter()
+            .find(|op| op.name == params.name)
+            .ok_or_else(|| ErrorData::invalid_params("Unknown tool", None))?;
+        let args = Value::Object(params.arguments.unwrap_or_default());
+        Ok(match self.0.call(op, &args).await {
+            Ok(text) => CallToolResult::success(vec![Content::text(text)]),
+            Err(error) => CallToolResult::error(vec![Content::text(error)]),
+        })
+    }
 }
 
-pub fn serve(server: Server) -> Result<(), &'static str> {
-    let mut initialized = false;
-    let mut out = io::stdout().lock();
-    for line in io::stdin().lock().lines() {
-        if let Some(reply) = handle(
-            &server,
-            &line.map_err(|_| "Input failed")?,
-            &mut initialized,
-        ) {
-            writeln!(out, "{reply}")
-                .and_then(|_| out.flush())
-                .map_err(|_| "Output failed")?;
-        }
+pub async fn serve(server: Server, args: &Args) -> Result<(), &'static str> {
+    let api = Api(Arc::new(server));
+    let Some(address) = args.listen else {
+        api.serve(stdio())
+            .await
+            .map_err(|_| "MCP initialization failed")?
+            .waiting()
+            .await
+            .map_err(|_| "MCP transport failed")?;
+        return Ok(());
+    };
+    if !address.ip().is_loopback() {
+        return Err("Use a loopback address behind an HTTPS proxy");
     }
-    Ok(())
+    let token =
+        std::env::var(args.mcp_token_env.as_ref().unwrap()).map_err(|_| "MCP token unavailable")?;
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("Invalid MCP token");
+    }
+    let expected = Arc::new(format!("Bearer {token}"));
+    let service = StreamableHttpService::new(
+        move || Ok(api.clone()),
+        LocalSessionManager::default().into(),
+        StreamableHttpServerConfig::default()
+            .with_stateful_mode(false)
+            .with_json_response(true),
+    );
+    let app = Router::new()
+        .nest_service("/mcp", service)
+        .layer(middleware::from_fn(move |request: Request, next: Next| {
+            let expected = expected.clone();
+            async move {
+                if request.headers().contains_key("origin") {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+                let mut headers = request.headers().get_all("authorization").iter();
+                if headers
+                    .next()
+                    .is_none_or(|value| !bool::from(value.as_bytes().ct_eq(expected.as_bytes())))
+                    || headers.next().is_some()
+                {
+                    return Err(StatusCode::UNAUTHORIZED);
+                }
+                Ok::<Response, StatusCode>(next.run(request).await)
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind(address)
+        .await
+        .map_err(|_| "Cannot bind MCP listener")?;
+    eprintln!(
+        "Listening on http://{}/mcp",
+        listener
+            .local_addr()
+            .map_err(|_| "Cannot read listener address")?
+    );
+    axum::serve(listener, app)
+        .await
+        .map_err(|_| "HTTP server failed")
 }

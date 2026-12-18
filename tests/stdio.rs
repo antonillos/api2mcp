@@ -11,6 +11,8 @@ fn session(file: &str, tool: &str, base: &str, args: Value) -> Vec<Value> {
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut replies = Vec::new();
     for message in [
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
@@ -19,15 +21,14 @@ fn session(file: &str, tool: &str, base: &str, args: Value) -> Vec<Value> {
         json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":tool,"arguments":args}}),
     ] {
         writeln!(stdin, "{message}").unwrap();
+        if message.get("id").is_some() {
+            let mut line = String::new();
+            stdout.read_line(&mut line).unwrap();
+            replies.push(serde_json::from_str::<Value>(&line).unwrap());
+        }
     }
     drop(stdin);
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    let replies: Vec<Value> = String::from_utf8(output.stdout)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    assert!(child.wait().unwrap().success());
     assert_eq!(replies.len(), 4);
     assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 1);
     assert_eq!(replies[1]["result"]["tools"][0]["name"], tool);

@@ -2,12 +2,18 @@ mod import;
 mod protocol;
 
 use clap::Parser;
-use reqwest::{Url, blocking::Client, header::HeaderValue, redirect};
+use reqwest::{Client, Url, header::HeaderValue, redirect};
 use serde_json::Value;
-use std::{io::Read, path::PathBuf, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
 #[derive(Parser)]
 struct Args {
+    /// Serve Streamable HTTP on loopback instead of stdio
+    #[arg(long, requires = "mcp_token_env")]
+    listen: Option<std::net::SocketAddr>,
+    /// Environment variable containing the incoming MCP bearer token
+    #[arg(long, requires = "listen")]
+    mcp_token_env: Option<String>,
     /// Trusted OpenAPI document or Postman collection
     file: PathBuf,
     /// Exact operation ID or Postman request name (repeatable)
@@ -69,7 +75,7 @@ struct Server {
 }
 
 impl Server {
-    fn call(&self, op: &import::Operation, args: &Value) -> Result<String, &'static str> {
+    async fn call(&self, op: &import::Operation, args: &Value) -> Result<String, &'static str> {
         let input = args.as_object().ok_or("Expected an object")?;
         let mut url: Url = op.base.clone();
         let mut segments = url.path_segments_mut().map_err(|_| "Invalid URL")?;
@@ -113,18 +119,18 @@ impl Server {
         if let Some(auth) = &self.auth {
             request = request.header("Authorization", auth.clone());
         }
-        let response = request.send().map_err(|_| "HTTP request failed")?;
+        let mut response = request.send().await.map_err(|_| "HTTP request failed")?;
         if !response.status().is_success() {
             return Err("API returned a non-success status");
         }
-        let mut result = String::new();
-        response
-            .take(1_048_577)
-            .read_to_string(&mut result)
-            .map_err(|_| "Invalid API response")?;
-        if result.len() > 1_048_576 {
-            return Err("Response exceeds 1 MiB");
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| "Invalid API response")? {
+            if bytes.len() + chunk.len() > 1_048_576 {
+                return Err("Response exceeds 1 MiB");
+            }
+            bytes.extend_from_slice(&chunk);
         }
+        let mut result = String::from_utf8(bytes).map_err(|_| "Invalid API response")?;
         if let Some(auth) = &self.auth {
             result = result.replace(&auth.to_str().unwrap()[7..], "[REDACTED]");
         }
@@ -132,7 +138,8 @@ impl Server {
     }
 }
 
-fn main() -> Result<(), &'static str> {
+#[tokio::main]
+async fn main() -> Result<(), &'static str> {
     let args = Args::parse();
     let data = std::fs::read(&args.file).map_err(|_| "Cannot read definition")?;
     let doc: Value = serde_yaml_ng::from_slice(&data).map_err(|_| "Invalid definition")?;
@@ -150,9 +157,13 @@ fn main() -> Result<(), &'static str> {
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|_| "Cannot initialize HTTP client")?;
-    protocol::serve(Server {
-        tools,
-        client,
-        auth,
-    })
+    protocol::serve(
+        Server {
+            tools,
+            client,
+            auth,
+        },
+        &args,
+    )
+    .await
 }
