@@ -126,55 +126,67 @@ fn tool_response(result: Result<(reqwest::StatusCode, Value), &'static str>) -> 
     }
 }
 
-fn incoming_token(args: &Args) -> Result<String, &'static str> {
-    let token =
-        std::env::var(args.mcp_token_env.as_ref().unwrap()).map_err(|_| "MCP token unavailable")?;
+fn incoming_token(token: Result<String, std::env::VarError>) -> Result<String, &'static str> {
+    let token = token.map_err(|_| "MCP token unavailable")?;
     if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
         return Err("Invalid MCP token");
     }
-
     Ok(format!("Bearer {token}"))
+}
+
+fn authorize(headers: &axum::http::HeaderMap, expected: &[u8]) -> Result<(), StatusCode> {
+    if headers.contains_key("origin") {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let mut supplied = headers.get_all("authorization").iter();
+    let value = supplied.next().ok_or(StatusCode::UNAUTHORIZED)?;
+    if supplied.next().is_some() || !bool::from(value.as_bytes().ct_eq(expected)) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(())
 }
 
 pub async fn serve(server: Server, args: &Args) -> Result<(), &'static str> {
     let api = Api(Arc::new(server));
-    let Some(address) = args.listen else {
-        api.serve(stdio())
-            .await
-            .map_err(|_| "MCP initialization failed")?
-            .waiting()
-            .await
-            .map_err(|_| "MCP transport failed")?;
-        return Ok(());
-    };
-    if !address.ip().is_loopback() {
-        return Err("Use a loopback address behind an HTTPS proxy");
+    if let Some(address) = args.listen {
+        return serve_http(api, address, args.mcp_token_env.as_deref().unwrap()).await;
     }
-    let expected = Arc::new(incoming_token(args)?);
+    api.serve(stdio())
+        .await
+        .map_err(|_| "MCP initialization failed")?
+        .waiting()
+        .await
+        .map_err(|_| "MCP transport failed")?;
+    Ok(())
+}
+
+fn http_router(api: Api, expected: String) -> Router {
+    let expected = Arc::new(expected);
     let service = StreamableHttpService::new(
         move || Ok(api.clone()),
         LocalSessionManager::default().into(),
         StreamableHttpServerConfig::default().with_json_response(false),
     );
-    let app = Router::new()
+    Router::new()
         .nest_service("/mcp", service)
         .layer(middleware::from_fn(move |request: Request, next: Next| {
             let expected = expected.clone();
             async move {
-                if request.headers().contains_key("origin") {
-                    return Err(StatusCode::FORBIDDEN);
-                }
-                let mut headers = request.headers().get_all("authorization").iter();
-                if headers
-                    .next()
-                    .is_none_or(|value| !bool::from(value.as_bytes().ct_eq(expected.as_bytes())))
-                    || headers.next().is_some()
-                {
-                    return Err(StatusCode::UNAUTHORIZED);
-                }
+                authorize(request.headers(), expected.as_bytes())?;
                 Ok::<Response, StatusCode>(next.run(request).await)
             }
-        }));
+        }))
+}
+
+async fn serve_http(
+    api: Api,
+    address: std::net::SocketAddr,
+    token_env: &str,
+) -> Result<(), &'static str> {
+    if !address.ip().is_loopback() {
+        return Err("Use a loopback address behind an HTTPS proxy");
+    }
+    let expected = incoming_token(std::env::var(token_env))?;
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .map_err(|_| "Cannot bind MCP listener")?;
@@ -184,7 +196,11 @@ pub async fn serve(server: Server, args: &Args) -> Result<(), &'static str> {
             .local_addr()
             .map_err(|_| "Cannot read listener address")?
     );
-    axum::serve(listener, app)
+    axum::serve(listener, http_router(api, expected))
         .await
         .map_err(|_| "HTTP server failed")
 }
+
+#[cfg(test)]
+#[path = "protocol_tests.rs"]
+mod tests;

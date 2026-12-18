@@ -186,3 +186,54 @@ async fn remote_requires_bearer_and_serves_mcp() {
         std::io::ErrorKind::WouldBlock
     );
 }
+
+#[test]
+fn rejects_missing_or_invalid_remote_token() {
+    for (token, expected) in [
+        (None, "MCP token unavailable"),
+        (Some(""), "Invalid MCP token"),
+        (Some("test token"), "Invalid MCP token"),
+    ] {
+        assert_startup_error("127.0.0.1:0", token, expected);
+    }
+}
+
+#[test]
+fn rejects_non_loopback_listener() {
+    assert_startup_error(
+        "192.0.2.1:0",
+        Some("test-token"),
+        "Use a loopback address behind an HTTPS proxy",
+    );
+}
+
+#[test]
+fn rejects_occupied_loopback_port() {
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = occupied.local_addr().unwrap().to_string();
+    assert_startup_error(&address, Some("test-token"), "Cannot bind MCP listener");
+}
+
+fn assert_startup_error(address: &str, token: Option<&str>, expected: &str) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_api2mcp"));
+    command.args([
+        "examples/collection.json",
+        "--allow",
+        "reset",
+        "--listen",
+        address,
+        "--mcp-token-env",
+        "TEST_MCP_TOKEN",
+    ]);
+    if let Some(token) = token {
+        command.env("TEST_MCP_TOKEN", token);
+    } else {
+        command.env_remove("TEST_MCP_TOKEN");
+    }
+    let output = command.output().unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(expected), "{stderr}");
+    assert!(!stderr.contains("test-token"));
+    assert!(!stderr.contains("test token"));
+}
