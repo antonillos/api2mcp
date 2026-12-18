@@ -1,0 +1,93 @@
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::process::{Command, Stdio};
+
+fn session(file: &str, tool: &str, base: &str, args: Value) -> Vec<Value> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_api2mcp"))
+        .args([file, "--allow", tool, "--base-url", base])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for message in [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"unlisted"}}),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":tool,"arguments":args}}),
+    ] {
+        writeln!(stdin, "{message}").unwrap();
+    }
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let replies: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 4);
+    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(replies[1]["result"]["tools"][0]["name"], tool);
+    assert_eq!(replies[2]["error"]["code"], -32602);
+    replies
+}
+
+#[test]
+fn sends_encoded_request() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/api", listener.local_addr().unwrap());
+    let worker = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(&socket);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line, "GET /api/pets/a%2Fb?fields=name+age HTTP/1.1\r\n");
+        for header in reader.lines() {
+            if header.unwrap().is_empty() {
+                break;
+            }
+        }
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\ncat")
+            .unwrap();
+    });
+    let replies = session(
+        "examples/pets.yaml",
+        "getPet",
+        &base,
+        json!({"id":"a/b","fields":"name age"}),
+    );
+    assert_eq!(replies[3]["result"]["content"][0]["text"], "cat");
+    worker.join().unwrap();
+}
+
+#[test]
+fn rejects_missing_path() {
+    let replies = session(
+        "examples/pets.yaml",
+        "getPet",
+        "http://127.0.0.1:1",
+        json!({}),
+    );
+    assert_eq!(
+        replies[3]["result"]["content"][0]["text"],
+        "Missing path value"
+    );
+}
+
+#[test]
+fn imports_nested_collection_and_rejects_extra_arguments() {
+    let replies = session(
+        "examples/collection.json",
+        "health",
+        "http://127.0.0.1:1",
+        json!({"url":"other"}),
+    );
+    assert_eq!(
+        replies[3]["result"]["content"][0]["text"],
+        "Unexpected argument"
+    );
+}

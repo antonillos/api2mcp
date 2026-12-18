@@ -1,0 +1,15 @@
+{
+  "info": {
+    "name": "Status",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Monitoring",
+      "item": [
+        {"name": "health", "request": {"method": "GET", "url": "http://127.0.0.1:8080/health"}},
+        {"name": "reset", "request": {"method": "POST", "url": "http://127.0.0.1:8080/reset"}}
+      ]
+    }
+  ]
+}

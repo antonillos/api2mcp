@@ -1,0 +1,187 @@
+use crate::Args;
+use reqwest::{Method, Url};
+use serde_json::{Value, json};
+
+pub struct Operation {
+    pub name: String,
+    pub method: Method,
+    pub base: Url,
+    pub path: String,
+    pub query: Vec<String>,
+    pub schema: Value,
+}
+
+type Result<T> = std::result::Result<T, &'static str>;
+
+fn operation(name: &str, method: &str, base: &str, path: &str) -> Result<Operation> {
+    if name.is_empty()
+        || name.len() > 128
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    {
+        return Err("Invalid tool name");
+    }
+    let base = Url::parse(base).map_err(|_| "Expected absolute base URL")?;
+    if !matches!(base.scheme(), "https" | "http")
+        || !base.username().is_empty()
+        || base.password().is_some()
+        || base.query().is_some()
+        || base.fragment().is_some()
+    {
+        return Err("Unsupported base URL");
+    }
+    let method = method.to_ascii_uppercase();
+    if !matches!(method.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE") {
+        return Err("Unsupported method");
+    }
+    Ok(Operation {
+        name: name.into(),
+        method: method.parse().unwrap(),
+        base,
+        path: path.into(),
+        query: vec![],
+        schema: json!({"type":"object","properties":{},"required":[],"additionalProperties":false}),
+    })
+}
+
+impl Operation {
+    fn parameter(&mut self, key: &str, schema: Value, required: bool) -> Result<()> {
+        if key.is_empty() || !self.schema["properties"][key].is_null() {
+            return Err("Ambiguous argument");
+        }
+        self.schema["properties"][key] = schema;
+        if required {
+            self.schema["required"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(key));
+        }
+        Ok(())
+    }
+}
+
+fn openapi(doc: &Value, args: &Args, tools: &mut Vec<Operation>) -> Result<()> {
+    for (path, item) in doc["paths"].as_object().ok_or("Missing paths")? {
+        for (method, spec) in item.as_object().ok_or("Invalid path")? {
+            let Some(name) = spec["operationId"].as_str() else {
+                continue;
+            };
+            if !args.allow.iter().any(|a| a == name) {
+                continue;
+            }
+            let base = args
+                .base_url
+                .as_deref()
+                .or_else(|| {
+                    [spec, item, doc]
+                        .iter()
+                        .find_map(|s| s["servers"][0]["url"].as_str())
+                })
+                .ok_or("Missing server URL")?;
+            if base.contains('{') || !path.starts_with('/') || path.contains(['?', '#', '%']) {
+                return Err("Unsupported URL template");
+            }
+            let mut op = operation(name, method, base, path)?;
+            for part in path.split('/') {
+                if part.contains(['{', '}']) {
+                    let key = part
+                        .strip_prefix('{')
+                        .and_then(|s| s.strip_suffix('}'))
+                        .ok_or("Invalid path template")?;
+                    if key.contains(['{', '}']) || key == "body" {
+                        return Err("Invalid path parameter");
+                    }
+                    op.parameter(key, json!({"type":"string"}), true)?;
+                }
+            }
+            for source in [item, spec] {
+                if let Some(params) = source.get("parameters") {
+                    for param in params.as_array().ok_or("Invalid parameters")? {
+                        let key = param["name"].as_str().ok_or("Expected inline parameter")?;
+                        match param["in"].as_str() {
+                            Some("path") if !op.schema["properties"][key].is_null() => (),
+                            Some("query") if key != "body" => {
+                                op.parameter(
+                                    key,
+                                    json!({"type":"string"}),
+                                    param["required"] == true,
+                                )?;
+                                op.query.push(key.into());
+                            }
+                            _ => return Err("Unsupported parameter"),
+                        }
+                    }
+                }
+            }
+            if let Some(body) = spec.get("requestBody") {
+                if body["content"].get("application/json").is_none() {
+                    return Err("Expected JSON body");
+                }
+                op.parameter("body", json!({}), body["required"] == true)?;
+            }
+            tools.push(op);
+        }
+    }
+    Ok(())
+}
+
+fn postman(items: &Value, args: &Args, tools: &mut Vec<Operation>) -> Result<()> {
+    for item in items.as_array().ok_or("Invalid collection")? {
+        if let Some(children) = item.get("item") {
+            postman(children, args, tools)?;
+            continue;
+        }
+        let name = item["name"].as_str().ok_or("Missing request name")?;
+        if !args.allow.iter().any(|a| a == name) {
+            continue;
+        }
+        let req = &item["request"];
+        let raw = req["url"]
+            .as_str()
+            .or_else(|| req["url"]["raw"].as_str())
+            .ok_or("Expected raw URL")?;
+        let url = Url::parse(raw).map_err(|_| "Invalid request URL")?;
+        if raw.contains(['{', '}', '%', '?', '#'])
+            || url.path().split('/').any(|p| p.starts_with(':'))
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || req.get("body").is_some()
+            || req["header"].as_array().is_some_and(|h| !h.is_empty())
+            || req["url"]["query"]
+                .as_array()
+                .is_some_and(|q| !q.is_empty())
+        {
+            return Err("Expected a literal Postman request without parameters, headers or body");
+        }
+        let origin = url.origin().ascii_serialization();
+        tools.push(operation(
+            name,
+            req["method"].as_str().ok_or("Missing method")?,
+            args.base_url.as_deref().unwrap_or(&origin),
+            url.path(),
+        )?);
+    }
+    Ok(())
+}
+
+pub fn load(doc: &Value, args: &Args) -> Result<Vec<Operation>> {
+    let mut tools = vec![];
+    if doc["openapi"].as_str().is_some_and(|v| v.starts_with("3.")) {
+        openapi(doc, args, &mut tools)?;
+    } else if doc["info"]["schema"]
+        == "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+    {
+        postman(&doc["item"], args, &mut tools)?;
+    } else {
+        return Err("Expected OpenAPI 3.x or Postman Collection v2.1");
+    }
+    if args
+        .allow
+        .iter()
+        .any(|a| tools.iter().filter(|op| &op.name == a).count() != 1)
+    {
+        return Err("Unknown or ambiguous operation");
+    }
+    Ok(tools)
+}
