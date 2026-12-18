@@ -85,20 +85,34 @@ fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
 }
 
+fn read_definition(file: &Path) -> Result<(PathBuf, Value)> {
+    let spec = file
+        .canonicalize()
+        .map_err(|_| "Cannot locate definition")?;
+    let bytes = fs::read(&spec).map_err(|_| "Cannot read definition")?;
+    let doc: Value = serde_yaml_ng::from_slice(&bytes).map_err(|_| "Invalid definition")?;
+    Ok((spec, doc))
+}
+
 impl Catalog {
     pub fn discover(file: &Path, name: String, base_url: Option<String>) -> Result<Self> {
+        Self::scan(file, name, base_url, &BTreeSet::new())
+    }
+
+    fn scan(
+        file: &Path,
+        name: String,
+        base_url: Option<String>,
+        existing: &BTreeSet<&str>,
+    ) -> Result<Self> {
         if !valid_name(&name) {
             return Err("Invalid API name");
         }
-        let spec = file
-            .canonicalize()
-            .map_err(|_| "Cannot locate definition")?;
-        let bytes = fs::read(&spec).map_err(|_| "Cannot read definition")?;
-        let doc: Value = serde_yaml_ng::from_slice(&bytes).map_err(|_| "Invalid definition")?;
+        let (spec, doc) = read_definition(file)?;
         let mut tools = BTreeMap::new();
         let mut bases = BTreeSet::new();
         let args = ApiSpec::from_catalog(spec.clone(), vec![], base_url.clone(), None, None, None);
-        for op in import::discover(&doc, &args)? {
+        for op in import::discover(&doc, &args, existing)? {
             let id = op.name;
             bases.insert(op.base.to_string());
             tools.insert(
@@ -139,19 +153,69 @@ impl Catalog {
             return Err("Invalid tool catalog");
         }
         catalog.connection.token_env()?;
-        for (name, ids) in &catalog.profiles {
-            if !valid_name(name)
-                || ids.is_empty()
-                || ids.iter().any(|id| !catalog.tools.contains_key(id))
-            {
+        catalog.validate_profiles()?;
+        Ok(catalog)
+    }
+
+    fn validate_profiles(&self) -> Result<()> {
+        for (name, ids) in &self.profiles {
+            if !valid_name(name) || ids.iter().any(|id| !self.tools.contains_key(id)) {
                 return Err("Invalid profile");
             }
         }
-        Ok(catalog)
+        Ok(())
     }
 
     pub fn read(path: &Path) -> Result<Self> {
         Self::parse(&fs::read(path).map_err(|_| "Cannot read catalog")?)
+    }
+
+    pub fn update(&mut self, path: &Path) -> Result<Vec<String>> {
+        let source = path.parent().unwrap_or(Path::new("")).join(&self.spec);
+        let existing = self.tools.keys().map(String::as_str).collect();
+        let mut discovered = Self::scan(
+            &source,
+            self.name.clone(),
+            self.connection.url.clone(),
+            &existing,
+        )?;
+        let mut changes = Vec::new();
+        let mut revoked = BTreeSet::new();
+        for (id, rule) in &mut discovered.tools {
+            let Some(previous) = self.tools.remove(id) else {
+                changes.push(format!(
+                    "Added {id}: {} {} (disabled)",
+                    rule.method, rule.path
+                ));
+                continue;
+            };
+            rule.confirmation = previous.confirmation;
+            if previous.method == rule.method && previous.path == rule.path {
+                rule.enabled = previous.enabled;
+            } else {
+                revoked.insert(id.clone());
+                changes.push(format!(
+                    "Changed {id}: {} {} -> {} {} (disabled)",
+                    previous.method, previous.path, rule.method, rule.path
+                ));
+            }
+        }
+        for (id, rule) in &self.tools {
+            changes.push(format!("Removed {id}: {} {}", rule.method, rule.path));
+            revoked.insert(id.clone());
+        }
+        for (name, ids) in &mut self.profiles {
+            ids.retain(|id| {
+                if revoked.contains(id) {
+                    changes.push(format!("Removed {id} from profile {name}"));
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        self.tools = discovered.tools;
+        Ok(changes)
     }
 
     pub fn select(&mut self, ids: &[String]) -> Result<()> {
@@ -164,17 +228,21 @@ impl Catalog {
         Ok(())
     }
 
+    fn encode(&self, path: &Path) -> Result<String> {
+        if path.extension().is_some_and(|s| s == "json") {
+            serde_json::to_string_pretty(self).map_err(|_| "Cannot encode JSON")
+        } else {
+            serde_yaml_ng::to_string(self).map_err(|_| "Cannot encode YAML")
+        }
+    }
+
     pub fn save(&self, path: &Path, create: bool) -> Result<()> {
         let dir = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|_| "Cannot create catalog")?;
-        let data = if path.extension().is_some_and(|s| s == "json") {
-            serde_json::to_string_pretty(self).map_err(|_| "Cannot encode JSON")?
-        } else {
-            serde_yaml_ng::to_string(self).map_err(|_| "Cannot encode YAML")?
-        };
+        let data = self.encode(path)?;
         tmp.write_all(data.as_bytes())
             .map_err(|_| "Cannot write catalog")?;
         if create {
@@ -186,31 +254,38 @@ impl Catalog {
         Ok(())
     }
 
-    pub fn operations(&self, path: &Path, profile: Option<&str>) -> Result<Vec<Operation>> {
+    fn enabled_ids(&self, profile: Option<&str>) -> Result<Vec<String>> {
         let allowed = match profile {
             Some(name) => Some(self.profiles.get(name).ok_or("Unknown profile")?),
             None if !self.profiles.is_empty() => return Err("Select a profile with --profile"),
             None => None,
         };
-        let ids = self
+        Ok(self
             .tools
             .iter()
-            .filter(|(id, r)| r.enabled && allowed.is_none_or(|a| a.contains(id)))
+            .filter(|(id, rule)| rule.enabled && allowed.is_none_or(|a| a.contains(id)))
             .map(|(id, _)| id.clone())
-            .collect();
+            .collect())
+    }
+
+    fn api_spec(&self, ids: Vec<String>) -> Result<ApiSpec> {
         let c = &self.connection;
         let token = c.token_env()?;
         if (token.is_some() || c.keychain.is_some()) && c.url.is_none() {
             return Err("Authenticated catalogs require connection.url");
         }
-        let spec = ApiSpec::from_catalog(
+        Ok(ApiSpec::from_catalog(
             self.spec.clone(),
             ids,
             c.url.clone(),
             token,
             c.keychain.clone(),
             c.account.clone(),
-        );
+        ))
+    }
+
+    pub fn operations(&self, path: &Path, profile: Option<&str>) -> Result<Vec<Operation>> {
+        let spec = self.api_spec(self.enabled_ids(profile)?)?;
         let mut ops = spec.operations(path.parent().unwrap_or(Path::new("")))?;
         for op in &mut ops {
             let rule = &self.tools[&op.name];

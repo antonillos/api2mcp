@@ -55,6 +55,76 @@ struct Server {
     client: Client,
 }
 
+fn request_url(
+    op: &import::Operation,
+    input: &serde_json::Map<String, Value>,
+) -> Result<Url, &'static str> {
+    let mut url: Url = op.base.clone();
+    let mut segments = url.path_segments_mut().map_err(|_| "Invalid URL")?;
+    segments.pop_if_empty();
+    for part in op.path.trim_start_matches('/').split('/') {
+        segments.push(path_segment(part, input)?);
+    }
+    drop(segments);
+    apply_parameters(op, input, &mut url)?;
+    Ok(url)
+}
+
+fn apply_parameters(
+    op: &import::Operation,
+    input: &serde_json::Map<String, Value>,
+    url: &mut Url,
+) -> Result<(), &'static str> {
+    for (key, value) in input {
+        if !op.schema["properties"][key].is_object() {
+            return Err("Unexpected argument");
+        }
+        if op.query.contains(key) {
+            url.query_pairs_mut()
+                .append_pair(key, value.as_str().ok_or("Expected query string")?);
+        }
+    }
+    if op.schema["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|k| !input.contains_key(k.as_str().unwrap()))
+    {
+        return Err("Missing required argument");
+    }
+    Ok(())
+}
+
+fn path_segment<'a>(
+    part: &'a str,
+    input: &'a serde_json::Map<String, Value>,
+) -> Result<&'a str, &'static str> {
+    let segment = if part.starts_with('{') {
+        input
+            .get(&part[1..part.len() - 1])
+            .and_then(Value::as_str)
+            .ok_or("Missing path value")?
+    } else {
+        part
+    };
+    if matches!(segment, "." | "..") || (part.starts_with('{') && segment.is_empty()) {
+        return Err("Invalid path segment");
+    }
+    Ok(segment)
+}
+
+async fn read_body(mut response: reqwest::Response) -> Result<String, &'static str> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "Invalid API response")? {
+        if bytes.len() + chunk.len() > 1_048_576 {
+            return Err("Response exceeds 1 MiB");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+
+    String::from_utf8(bytes).map_err(|_| "Invalid API response")
+}
+
 impl Server {
     fn prepare(
         &self,
@@ -62,41 +132,7 @@ impl Server {
         args: &Value,
     ) -> Result<reqwest::Request, &'static str> {
         let input = args.as_object().ok_or("Expected an object")?;
-        let mut url: Url = op.base.clone();
-        let mut segments = url.path_segments_mut().map_err(|_| "Invalid URL")?;
-        segments.pop_if_empty();
-        for part in op.path.trim_start_matches('/').split('/') {
-            let segment = if part.starts_with('{') {
-                input
-                    .get(&part[1..part.len() - 1])
-                    .and_then(Value::as_str)
-                    .ok_or("Missing path value")?
-            } else {
-                part
-            };
-            if matches!(segment, "." | "..") || (part.starts_with('{') && segment.is_empty()) {
-                return Err("Invalid path segment");
-            }
-            segments.push(segment);
-        }
-        drop(segments);
-        for (key, value) in input {
-            if !op.schema["properties"][key].is_object() {
-                return Err("Unexpected argument");
-            }
-            if op.query.contains(key) {
-                url.query_pairs_mut()
-                    .append_pair(key, value.as_str().ok_or("Expected query string")?);
-            }
-        }
-        if op.schema["required"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|k| !input.contains_key(k.as_str().unwrap()))
-        {
-            return Err("Missing required argument");
-        }
+        let url = request_url(op, input)?;
         let mut request = self.client.request(op.method.clone(), url);
         if let Some(body) = input.get("body") {
             request = request.json(body);
@@ -112,7 +148,7 @@ impl Server {
         op: &import::Operation,
         request: reqwest::Request,
     ) -> Result<(reqwest::StatusCode, Value), &'static str> {
-        let mut response = self
+        let response = self
             .client
             .execute(request)
             .await
@@ -121,14 +157,7 @@ impl Server {
         if !status.is_success() {
             return Ok((status, Value::Null));
         }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| "Invalid API response")? {
-            if bytes.len() + chunk.len() > 1_048_576 {
-                return Err("Response exceeds 1 MiB");
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        let mut result = String::from_utf8(bytes).map_err(|_| "Invalid API response")?;
+        let mut result = read_body(response).await?;
         if let Some(auth) = &op.auth {
             result = result.replace(&auth.to_str().unwrap()[7..], "[REDACTED]");
         }
@@ -147,7 +176,17 @@ async fn main() -> Result<(), &'static str> {
     if let Some(first) = argv.get(1)
         && !matches!(
             first.to_str(),
-            Some("import" | "configure" | "list" | "validate" | "serve" | "help" | "--help" | "-h")
+            Some(
+                "import"
+                    | "update"
+                    | "configure"
+                    | "list"
+                    | "validate"
+                    | "serve"
+                    | "help"
+                    | "--help"
+                    | "-h"
+            )
         )
     {
         argv.insert(1, "serve".into());

@@ -35,9 +35,28 @@ use subtle::ConstantTimeEq;
 #[derive(Clone)]
 struct Api(Arc<Server>);
 
+async fn confirmed(
+    context: &RequestContext<RoleServer>,
+    op: &crate::import::Operation,
+    request: &reqwest::Request,
+) -> bool {
+    let prompt = format!(
+        "Allow {} to send {} to {}{}?",
+        op.name,
+        op.method,
+        request.url().origin().ascii_serialization(),
+        request.url().path()
+    );
+    let decision = context
+        .peer
+        .elicit_with_timeout::<Approval>(prompt, Some(std::time::Duration::from_secs(60)))
+        .await;
+    matches!(decision, Ok(Some(Approval { confirm: true })))
+}
+
 impl ServerHandler for Api {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
     }
 
     async fn list_tools(
@@ -78,7 +97,7 @@ impl ServerHandler for Api {
         &self,
         params: CallToolRequestParams,
         context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, ErrorData> {
+    ) -> Result<CallToolResponse, ErrorData> {
         let op = self
             .0
             .tools
@@ -88,32 +107,33 @@ impl ServerHandler for Api {
         let args = Value::Object(params.arguments.unwrap_or_default());
         let request = match self.0.prepare(op, &args) {
             Ok(request) => request,
-            Err(error) => return Ok(failure(error, None)),
+            Err(error) => return Ok(failure(error, None).into()),
         };
-        if op.confirm {
-            let prompt = format!(
-                "Allow {} to send {} to {}{}?",
-                op.name,
-                op.method,
-                request.url().origin().ascii_serialization(),
-                request.url().path()
-            );
-            let decision = context
-                .peer
-                .elicit_with_timeout::<Approval>(prompt, Some(std::time::Duration::from_secs(60)))
-                .await;
-            if !matches!(decision, Ok(Some(Approval { confirm: true }))) {
-                return Ok(failure("Request not confirmed", None));
-            }
+        if op.confirm && !confirmed(&context, op, &request).await {
+            return Ok(failure("Request not confirmed", None).into());
         }
-        Ok(match self.0.execute(op, request).await {
-            Ok((status, data)) if status.is_success() => {
-                CallToolResult::structured(json!({"ok":true,"status":status.as_u16(),"data":data}))
-            }
-            Ok((status, _)) => failure("API returned a non-success status", Some(status.as_u16())),
-            Err(error) => failure(error, None),
-        })
+        Ok(tool_response(self.0.execute(op, request).await).into())
     }
+}
+
+fn tool_response(result: Result<(reqwest::StatusCode, Value), &'static str>) -> CallToolResult {
+    match result {
+        Ok((status, data)) if status.is_success() => {
+            CallToolResult::structured(json!({"ok":true,"status":status.as_u16(),"data":data}))
+        }
+        Ok((status, _)) => failure("API returned a non-success status", Some(status.as_u16())),
+        Err(error) => failure(error, None),
+    }
+}
+
+fn incoming_token(args: &Args) -> Result<String, &'static str> {
+    let token =
+        std::env::var(args.mcp_token_env.as_ref().unwrap()).map_err(|_| "MCP token unavailable")?;
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("Invalid MCP token");
+    }
+
+    Ok(format!("Bearer {token}"))
 }
 
 pub async fn serve(server: Server, args: &Args) -> Result<(), &'static str> {
@@ -130,18 +150,11 @@ pub async fn serve(server: Server, args: &Args) -> Result<(), &'static str> {
     if !address.ip().is_loopback() {
         return Err("Use a loopback address behind an HTTPS proxy");
     }
-    let token =
-        std::env::var(args.mcp_token_env.as_ref().unwrap()).map_err(|_| "MCP token unavailable")?;
-    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err("Invalid MCP token");
-    }
-    let expected = Arc::new(format!("Bearer {token}"));
+    let expected = Arc::new(incoming_token(args)?);
     let service = StreamableHttpService::new(
         move || Ok(api.clone()),
         LocalSessionManager::default().into(),
-        StreamableHttpServerConfig::default()
-            .with_stateful_mode(true)
-            .with_json_response(false),
+        StreamableHttpServerConfig::default().with_json_response(false),
     );
     let app = Router::new()
         .nest_service("/mcp", service)

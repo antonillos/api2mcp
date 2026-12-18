@@ -1,6 +1,6 @@
 use crate::{Args, catalog::Catalog, config};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -20,6 +20,14 @@ pub enum Command {
         /// Enable an operation by ID (repeatable)
         #[arg(long)]
         allow: Vec<String>,
+    },
+    /// Refresh the catalog from its definition while retaining existing access rules
+    Update {
+        #[arg(long)]
+        config: PathBuf,
+        /// Report changes without writing the catalog
+        #[arg(long)]
+        dry_run: bool,
     },
     /// List catalog operations and their current selection
     List {
@@ -56,45 +64,81 @@ pub fn run(command: Command) -> Result<(), &'static str> {
             output,
             base_url,
             allow,
-        } => {
-            let path = output.unwrap_or_else(|| PathBuf::from(format!("{name}.yaml")));
-            let mut catalog = Catalog::discover(&file, name, base_url)?;
-            catalog.select(&allow)?;
-            catalog.save(&path, true)?;
-            println!("Created {}", path.display());
-            list(&catalog);
-        }
-        Command::List { config } => list(&Catalog::read(&config)?),
+        } => import(&file, name, output, base_url, &allow),
+        Command::Update { config, dry_run } => update(&config, dry_run),
+        Command::List { config } => Catalog::read(&config).map(|catalog| list(&catalog)),
         Command::Configure {
             config,
             allow,
             none,
-        } => {
-            let mut catalog = Catalog::read(&config)?;
-            let selected = if allow.is_empty() && !none {
-                let Some(ids) = prompt(&catalog)? else {
-                    println!("Cancelled. No changes saved.");
-                    return Ok(());
-                };
-                ids
-            } else {
-                allow
-            };
-            catalog.select(&selected)?;
-            catalog.save(&config, false)?;
-            println!("Updated {}", config.display());
-            list(&catalog);
-        }
-        Command::Validate { config, profile } => {
-            let tools = config::load(&Args {
-                config: Some(config),
-                profile,
-                ..Default::default()
-            })?;
-            println!("Valid configuration ({} tools)", tools.len());
-        }
+        } => configure(&config, allow, none),
+        Command::Validate { config, profile } => validate(config, profile),
         Command::Serve(_) => unreachable!("serve runs in the async entry point"),
     }
+}
+
+fn import(
+    file: &Path,
+    name: String,
+    output: Option<PathBuf>,
+    base_url: Option<String>,
+    allow: &[String],
+) -> Result<(), &'static str> {
+    let path = output.unwrap_or_else(|| PathBuf::from(format!("{name}.yaml")));
+    let mut catalog = Catalog::discover(file, name, base_url)?;
+    catalog.select(allow)?;
+    save_selection(&path, &catalog, true)
+}
+
+fn update(config: &Path, dry_run: bool) -> Result<(), &'static str> {
+    let mut catalog = Catalog::read(config)?;
+    let changes = catalog.update(config)?;
+    if changes.is_empty() {
+        println!("Catalog is up to date");
+        return Ok(());
+    }
+    if dry_run {
+        println!("Preview only. No changes saved.");
+    } else {
+        catalog.save(config, false)?;
+        println!("Updated {}", config.display());
+    }
+    for change in changes {
+        println!("{change}");
+    }
+    Ok(())
+}
+
+fn configure(config: &Path, allow: Vec<String>, none: bool) -> Result<(), &'static str> {
+    let mut catalog = Catalog::read(config)?;
+    let selected = if allow.is_empty() && !none {
+        prompt(&catalog)?
+    } else {
+        Some(allow)
+    };
+    let Some(ids) = selected else {
+        println!("Cancelled. No changes saved.");
+        return Ok(());
+    };
+    catalog.select(&ids)?;
+    save_selection(config, &catalog, false)
+}
+
+fn save_selection(config: &Path, catalog: &Catalog, create: bool) -> Result<(), &'static str> {
+    catalog.save(config, create)?;
+    let action = if create { "Created" } else { "Updated" };
+    println!("{action} {}", config.display());
+    list(catalog);
+    Ok(())
+}
+
+fn validate(config: PathBuf, profile: Option<String>) -> Result<(), &'static str> {
+    let tools = config::load(&Args {
+        config: Some(config),
+        profile,
+        ..Default::default()
+    })?;
+    println!("Valid configuration ({} tools)", tools.len());
     Ok(())
 }
 

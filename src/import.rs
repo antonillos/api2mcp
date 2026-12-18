@@ -15,15 +15,15 @@ pub struct Operation {
 
 type Result<T> = std::result::Result<T, &'static str>;
 
-fn operation(name: &str, method: &str, base: &str, path: &str) -> Result<Operation> {
-    if name.is_empty()
-        || name.len() > 128
-        || !name
+fn valid_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-    {
-        return Err("Invalid tool name");
-    }
+}
+
+fn base_url(base: &str) -> Result<Url> {
     let base = Url::parse(base).map_err(|_| "Expected absolute base URL")?;
     if !matches!(base.scheme(), "https" | "http")
         || !base.username().is_empty()
@@ -33,6 +33,14 @@ fn operation(name: &str, method: &str, base: &str, path: &str) -> Result<Operati
     {
         return Err("Unsupported base URL");
     }
+    Ok(base)
+}
+
+fn operation(name: &str, method: &str, base: &str, path: &str) -> Result<Operation> {
+    if !valid_tool_name(name) {
+        return Err("Invalid tool name");
+    }
+    let base = base_url(base)?;
     let method = method.to_ascii_uppercase();
     if !matches!(method.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE") {
         return Err("Unsupported method");
@@ -65,13 +73,14 @@ impl Operation {
     }
 }
 
-struct Selection {
+struct Selection<'a> {
+    existing: &'a std::collections::BTreeSet<&'a str>,
     allowed: Option<std::collections::HashSet<String>>,
     seen: std::collections::HashSet<String>,
     operations: Vec<Operation>,
 }
 
-impl Selection {
+impl Selection<'_> {
     fn includes(&self, name: &str) -> bool {
         self.allowed.as_ref().is_none_or(|ids| ids.contains(name))
     }
@@ -82,7 +91,7 @@ impl Selection {
         }
         match parse() {
             Ok(op) => self.operations.push(op),
-            Err(reason) if self.allowed.is_none() => {
+            Err(reason) if self.allowed.is_none() && !self.existing.contains(name) => {
                 eprintln!("Skipped operation {name:?}: {reason}")
             }
             Err(reason) => return Err(reason),
@@ -158,6 +167,45 @@ fn openapi(doc: &Value, args: &ApiSpec, tools: &mut Selection) -> Result<()> {
     Ok(())
 }
 
+fn postman_url(req: &Value) -> Result<Url> {
+    let raw = req["url"]
+        .as_str()
+        .or_else(|| req["url"]["raw"].as_str())
+        .ok_or("Expected raw URL")?;
+    let url = Url::parse(raw).map_err(|_| "Invalid request URL")?;
+
+    if raw.contains(['{', '}', '%', '?', '#'])
+        || url.path().split('/').any(|p| p.starts_with(':'))
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(UNSUPPORTED_POSTMAN_REQUEST);
+    }
+    Ok(url)
+}
+
+const UNSUPPORTED_POSTMAN_REQUEST: &str =
+    "Expected a literal Postman request without parameters, headers or body";
+
+fn postman_operation(name: &str, req: &Value, base_url: Option<&str>) -> Result<Operation> {
+    let url = postman_url(req)?;
+    if req.get("body").is_some()
+        || req["header"].as_array().is_some_and(|h| !h.is_empty())
+        || req["url"]["query"]
+            .as_array()
+            .is_some_and(|q| !q.is_empty())
+    {
+        return Err(UNSUPPORTED_POSTMAN_REQUEST);
+    }
+    let origin = url.origin().ascii_serialization();
+    operation(
+        name,
+        req["method"].as_str().ok_or("Missing method")?,
+        base_url.unwrap_or(&origin),
+        url.path(),
+    )
+}
+
 fn postman(items: &Value, args: &ApiSpec, tools: &mut Selection) -> Result<()> {
     for item in items.as_array().ok_or("Invalid collection")? {
         if let Some(children) = item.get("item") {
@@ -165,38 +213,11 @@ fn postman(items: &Value, args: &ApiSpec, tools: &mut Selection) -> Result<()> {
             continue;
         }
         let name = item["name"].as_str().ok_or("Missing request name")?;
-        if !tools.includes(name) {
-            continue;
+        if tools.includes(name) {
+            tools.add(name, || {
+                postman_operation(name, &item["request"], args.base_url.as_deref())
+            })?;
         }
-        tools.add(name, || {
-            let req = &item["request"];
-            let raw = req["url"]
-                .as_str()
-                .or_else(|| req["url"]["raw"].as_str())
-                .ok_or("Expected raw URL")?;
-            let url = Url::parse(raw).map_err(|_| "Invalid request URL")?;
-            if raw.contains(['{', '}', '%', '?', '#'])
-                || url.path().split('/').any(|p| p.starts_with(':'))
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || req.get("body").is_some()
-                || req["header"].as_array().is_some_and(|h| !h.is_empty())
-                || req["url"]["query"]
-                    .as_array()
-                    .is_some_and(|q| !q.is_empty())
-            {
-                return Err(
-                    "Expected a literal Postman request without parameters, headers or body",
-                );
-            }
-            let origin = url.origin().ascii_serialization();
-            operation(
-                name,
-                req["method"].as_str().ok_or("Missing method")?,
-                args.base_url.as_deref().unwrap_or(&origin),
-                url.path(),
-            )
-        })?;
     }
     Ok(())
 }
@@ -205,19 +226,30 @@ pub fn load(doc: &Value, args: &ApiSpec) -> Result<Vec<Operation>> {
     if args.allow.is_empty() {
         return Err("Expected at least one allowed operation");
     }
-    collect(doc, args, Some(args.allow.iter().cloned().collect()))
+    collect(
+        doc,
+        args,
+        Some(args.allow.iter().cloned().collect()),
+        &Default::default(),
+    )
 }
 
-pub fn discover(doc: &Value, args: &ApiSpec) -> Result<Vec<Operation>> {
-    collect(doc, args, None)
+pub fn discover(
+    doc: &Value,
+    args: &ApiSpec,
+    existing: &std::collections::BTreeSet<&str>,
+) -> Result<Vec<Operation>> {
+    collect(doc, args, None, existing)
 }
 
 fn collect(
     doc: &Value,
     args: &ApiSpec,
     allowed: Option<std::collections::HashSet<String>>,
+    existing: &std::collections::BTreeSet<&str>,
 ) -> Result<Vec<Operation>> {
     let mut tools = Selection {
+        existing,
         allowed,
         seen: Default::default(),
         operations: vec![],

@@ -42,7 +42,30 @@ profiles:
 
 Only the bearer environment reference shown above is supported in headers. Use `keychain` and `account` under `connection` for macOS Keychain. Authenticated catalogs require an explicit HTTPS URL. Validation resolves credentials locally without making an API request.
 
-When profiles exist, pass `--profile reader` to both `validate` and `serve`. Each server instance exposes the intersection of enabled tools and its profile. Use separate instances and MCP tokens for distinct audiences. A client cannot switch profiles. Unknown profiles, empty selections and changes to a selected method or path block startup. Review and reimport API changes into a new catalog. Tool IDs in a single catalog are unprefixed.
+When profiles exist, pass `--profile reader` to both `validate` and `serve`. Each server instance exposes the intersection of enabled tools and its profile. Use separate instances and MCP tokens for distinct audiences. A client cannot switch profiles. Unknown profiles, empty selections and changes to a selected method or path block startup. Use update to review API changes. Tool IDs in a single catalog are unprefixed.
+
+### Update a catalog
+
+After changing the definition referenced by `spec`, preview the changes, apply them and check the effective selection.
+
+```sh
+target/debug/api2mcp update --config monitoring.yaml --dry-run
+target/debug/api2mcp update --config monitoring.yaml
+target/debug/api2mcp validate --config monitoring.yaml
+```
+
+Update reads the local definition without resolving credentials or contacting the REST API. It keeps the catalog name, spec path and connection settings. Review the destination separately if a service moves. The comparison uses the operation ID, HTTP method and path. Parameter and body schemas are read from the definition at startup.
+
+| Change | Selection and profiles | Confirmation |
+| --- | --- | --- |
+| Same ID, method and path | Preserved | Preserved |
+| New ID | Disabled, outside all profiles | Auto |
+| Same ID with a different method or path | Disabled, removed from profiles | Preserved |
+| Removed ID | Deleted from the catalog and profiles | Deleted |
+
+A rename counts as removal and addition. A profile that loses its last tool stays empty and grants no access. Review new and changed tools with `list`, replace the selection with `configure`, then edit profile memberships as needed. Pass `--profile NAME` to validate each profile before restarting its server.
+
+Preview and unchanged updates leave the file untouched. Applying changes atomically replaces the file and discards YAML comments. Invalid definitions, ambiguous IDs and definitions without supported operations abort the update. If an existing ID becomes unsupported, the update stops to preserve its rules. New unsupported operations are skipped.
 
 ## Run without a catalog
 
@@ -135,6 +158,14 @@ Pass `--token-env API_TOKEN` to read the token from the server environment, or `
 Each API has its own credential. All authenticated tools within that API must share one HTTPS origin. Use a reviewed base URL. Keep secrets out of definitions, URLs and command arguments. The server masks literal token matches in successful responses, but an API can still return sensitive or transformed data to the client.
 
 Run `cargo test` for local stdio and loopback HTTP tests.
+
+## Quality checks
+
+The Verify workflow runs on pushes, pull requests and manual dispatches. It checks formatting, Clippy with warnings denied, locked dependencies and RustSec advisories. Cargo Deny rejects duplicate versions and unknown sources.
+
+The test suite runs under LLVM coverage. The CRAP report combines coverage and cyclomatic complexity. A score above 8 counts as a warning. The initial budget is three warnings and cannot increase relative to the base revision. Missing scores and empty reports fail the check. Download the `crap-report` artifact to inspect individual functions.
+
+For local verification with Cargo MCP, run `cargo_verify` with `locked`, `all_targets`, `deny_warnings` and `crap` set to true. Use `cargo_deny` with `bans` and `sources`, then `cargo_audit` for the security checks. See [.github/workflows/verify.yml](.github/workflows/verify.yml) for tool versions and the equivalent CLI commands.
 
 ## Plan
 

@@ -6,6 +6,22 @@ only when that placement has a concrete benefit.
 Keep MCP responses compact. Return bounded diagnostics and summaries by
 default, and paginate longer diagnostic output when available.
 
+## Quality checks
+
+For Rust changes, run Cargo MCP `cargo_verify` with `locked`, `deny_warnings`,
+`all_targets` and `crap` enabled. Check the CRAP gate result explicitly.
+Keep the threshold at 8 and never increase the warning budget in
+`tools/crap/baseline.json`. Address regressions through smaller functions
+and tests that cover real behavior.
+
+For dependency changes, run `cargo_deny` with bans and sources checks
+and `cargo_audit`. Treat advisory warnings as failures, as CI does.
+
+Delegate all refactoring, routine verification and report collection to
+subagents. Prefer GPT-6.2 Sol with low effort for bounded changes and
+checks. Request concise findings and avoid repeating full logs. Reserve
+the coordinating agent for integration and decisions about failures.
+
 ## Cargo MCP calls
 
 Pass the absolute checkout or worktree path as `directory` on each project
