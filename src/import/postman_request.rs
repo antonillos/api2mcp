@@ -1,4 +1,4 @@
-use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderValue};
+use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
 
 use super::{Operation, Result, operation, postman_url};
@@ -73,7 +73,9 @@ fn insert_header(headers: &mut HeaderMap, header: &Value) -> Result<()> {
     let key = header["key"].as_str().map(str::to_ascii_lowercase);
     let name = match key.as_deref() {
         Some("accept") => ACCEPT,
+        Some("accept-language") => ACCEPT_LANGUAGE,
         Some("content-type") => CONTENT_TYPE,
+        Some("x-itx-user-action") => HeaderName::from_static("x-itx-user-action"),
         _ => return Err("Unsupported Postman header"),
     };
     let value = header["value"]

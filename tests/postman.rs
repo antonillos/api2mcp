@@ -138,7 +138,11 @@ fn postman_query_defaults_and_overrides_reach_the_api() {
         &format!("http://{}", listener.local_addr().unwrap()),
         json!([{"name":"List Topics","request":{
             "method":"GET",
-            "header":[{"key":"Accept","value":"application/json"}],
+            "header":[
+                {"key":"Accept","value":"application/json"},
+                {"key":"Accept-Language","value":"es-ES"},
+                {"key":"X-ITX-User-Action","value":"test-action"}
+            ],
             "url":{
                 "host":["{{baseUrl}}"],
                 "path":["topics",":id"],
@@ -154,6 +158,8 @@ fn postman_query_defaults_and_overrides_reach_the_api() {
         ] {
             let (headers, body) = capture_request(&listener, target);
             assert_eq!(headers["accept"], "application/json");
+            assert_eq!(headers["accept-language"], "es-ES");
+            assert_eq!(headers["x-itx-user-action"], "test-action");
             assert!(body.is_empty());
         }
     });
