@@ -2,7 +2,49 @@
 
 Run selected REST operations as MCP tools over stdio or Streamable HTTP using the Rust MCP SDK (rmcp). Use trusted definitions and review the selected operations, destination and response data before connecting a client.
 
-## Run
+## Create a tool catalog
+
+Build with `cargo build`. Run these commands from the repository root.
+
+```sh
+target/debug/api2mcp import examples/collection.json --name monitoring
+target/debug/api2mcp list --config monitoring.yaml
+target/debug/api2mcp configure --config monitoring.yaml --allow health
+target/debug/api2mcp validate --config monitoring.yaml
+target/debug/api2mcp serve --config monitoring.yaml
+```
+
+Import creates a new file and refuses to overwrite an existing one. Use `--output PATH` for another location and `--base-url URL` to override the REST destination. The catalog records the absolute definition path. You can edit it to be relative to the catalog. Review the paths before sharing it.
+
+Supported operations start disabled. Repeat `--allow ID` during import or configuration for automation. Run `configure --config monitoring.yaml` without flags for a numbered interactive selection. Enter a comma-separated list to replace the entire selection, or press Enter to cancel. Use `--none` to disable everything. Configuration rewrites the catalog and discards YAML comments. Restart the server after edits.
+
+### REST destination and access profiles
+
+This example uses the OpenAPI definition in `examples/pets.yaml`. The catalog connects to the REST API at `connection.url`. Configure the separate MCP endpoint in your client.
+
+```yaml
+name: pets
+spec: examples/pets.yaml
+connection:
+  url: https://pets.internal.example.com
+  oauth: false
+  headers:
+    Authorization: Bearer {env:USER_TOKEN}
+tools:
+  getPet:
+    method: GET
+    path: /pets/{id}
+    enabled: true
+    confirmation: required
+profiles:
+  reader: [getPet]
+```
+
+Only the bearer environment reference shown above is supported in headers. Use `keychain` and `account` under `connection` for macOS Keychain. Authenticated catalogs require an explicit HTTPS URL. Validation resolves credentials locally without making an API request.
+
+When profiles exist, pass `--profile reader` to both `validate` and `serve`. Each server instance exposes the intersection of enabled tools and its profile. Use separate instances and MCP tokens for distinct audiences. A client cannot switch profiles. Unknown profiles, empty selections and changes to a selected method or path block startup. Review and reimport API changes into a new catalog. Tool IDs in a single catalog are unprefixed.
+
+## Run without a catalog
 
 Build with stable Rust and Cargo. Start an API at the example address or override it with your own.
 
@@ -48,7 +90,7 @@ JSON responses are decoded, plain text is a string and an empty response becomes
 {"ok":false,"status":null,"error":"Request not confirmed"}
 ```
 
-GET runs immediately. POST, PUT, PATCH and DELETE require an MCP form confirmation for each call. Check the tool, method and destination path, select **confirm** and submit within 60 seconds. The prompt omits headers, query values and request bodies. Declining, dismissing, leaving the box unchecked or using a client without form support prevents the HTTP request. The client supplies the decision, so only grant access to trusted clients.
+GET runs immediately with the default policy (auto). Set confirmation to required to prompt for GET as well. POST, PUT, PATCH and DELETE require an MCP form confirmation for each call. Check the tool, method and destination path, select **confirm** and submit within 60 seconds. The prompt omits headers, query values and request bodies. Declining, dismissing, leaving the box unchecked or using a client without form support prevents the HTTP request. The client supplies the decision, so only grant access to trusted clients.
 
 ## Remote MCP with OpenCode
 

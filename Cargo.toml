@@ -10,6 +10,7 @@ rmcp = { version = "1", features = ["elicitation", "schemars", "transport-io", "
 schemars = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
 subtle = "2"
+tempfile = "3"
 clap = { version = "4", features = ["derive"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }

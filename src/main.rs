@@ -1,3 +1,5 @@
+mod catalog;
+mod catalog_cli;
 mod config;
 #[cfg(test)]
 mod credential_tests;
@@ -10,7 +12,17 @@ use serde_json::Value;
 use std::{path::PathBuf, time::Duration};
 
 #[derive(Parser)]
+#[command(name = "api2mcp")]
+struct Cli {
+    #[command(subcommand)]
+    command: catalog_cli::Command,
+}
+
+#[derive(Parser, Default)]
 struct Args {
+    /// Restrict this server to a named catalog profile
+    #[arg(long, requires = "config")]
+    profile: Option<String>,
     /// Serve Streamable HTTP on loopback instead of stdio
     #[arg(long, requires = "mcp_token_env")]
     listen: Option<std::net::SocketAddr>,
@@ -131,7 +143,19 @@ impl Server {
 
 #[tokio::main]
 async fn main() -> Result<(), &'static str> {
-    let args = Args::parse();
+    let mut argv: Vec<_> = std::env::args_os().collect();
+    if let Some(first) = argv.get(1)
+        && !matches!(
+            first.to_str(),
+            Some("import" | "configure" | "list" | "validate" | "serve" | "help" | "--help" | "-h")
+        )
+    {
+        argv.insert(1, "serve".into());
+    }
+    let args = match Cli::parse_from(argv).command {
+        catalog_cli::Command::Serve(args) => args,
+        command => return catalog_cli::run(command),
+    };
     let tools = config::load(&args)?;
     let client = Client::builder()
         .redirect(redirect::Policy::none())

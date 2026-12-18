@@ -90,7 +90,7 @@ impl ServerHandler for Api {
             Ok(request) => request,
             Err(error) => return Ok(failure(error, None)),
         };
-        if op.method != reqwest::Method::GET {
+        if op.confirm {
             let prompt = format!(
                 "Allow {} to send {} to {}{}?",
                 op.name,

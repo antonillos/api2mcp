@@ -75,6 +75,14 @@ pub fn load(args: &Args) -> Result<Vec<import::Operation>, &'static str> {
         return spec.operations(Path::new(""));
     };
     let bytes = std::fs::read(path).map_err(|_| "Cannot read configuration")?;
+    let doc: serde_json::Value =
+        serde_yaml_ng::from_slice(&bytes).map_err(|_| "Invalid API configuration")?;
+    if doc.get("apis").is_none() {
+        return crate::catalog::Catalog::parse(&bytes)?.operations(path, args.profile.as_deref());
+    }
+    if args.profile.is_some() {
+        return Err("Profiles require a tool catalog");
+    }
     let config: Config =
         serde_yaml_ng::from_slice(&bytes).map_err(|_| "Invalid API configuration")?;
     if config.apis.is_empty() {
@@ -105,7 +113,26 @@ pub fn load(args: &Args) -> Result<Vec<import::Operation>, &'static str> {
 }
 
 impl ApiSpec {
-    fn operations(&self, directory: &Path) -> Result<Vec<import::Operation>, &'static str> {
+    pub fn from_catalog(
+        file: PathBuf,
+        allow: Vec<String>,
+        base_url: Option<String>,
+        token_env: Option<String>,
+        keychain: Option<String>,
+        account: Option<String>,
+    ) -> Self {
+        Self {
+            name: String::new(),
+            file,
+            allow,
+            base_url,
+            token_env,
+            keychain,
+            account,
+        }
+    }
+
+    pub fn operations(&self, directory: &Path) -> Result<Vec<import::Operation>, &'static str> {
         if self.allow.is_empty() {
             return Err("Expected at least one allowed operation");
         }
