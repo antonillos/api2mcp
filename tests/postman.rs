@@ -147,14 +147,14 @@ fn postman_query_defaults_and_overrides_reach_the_api() {
                 "host":["{{baseUrl}}"],
                 "path":["topics",":id"],
                 "variable":[{"key":"id","value":"sample-id"}],
-                "query":[{"key":"mode","value":"all"}]
+                "query":[{"key":"mode","value":"all"},{"key":"expand","value":"first"},{"key":"expand","value":"second"}]
             }
         }}]),
     );
     let worker = std::thread::spawn(move || {
         for target in [
-            "GET /topics/a%2Fb?mode=all HTTP/1.1",
-            "GET /topics/a%2Fb?mode=new+items HTTP/1.1",
+            "GET /topics/a%2Fb?mode=all&expand=first&expand=second HTTP/1.1",
+            "GET /topics/a%2Fb?expand=third&expand=fourth&mode=new+items HTTP/1.1",
         ] {
             let (headers, body) = capture_request(&listener, target);
             assert_eq!(headers["accept"], "application/json");
@@ -169,6 +169,11 @@ fn postman_query_defaults_and_overrides_reach_the_api() {
         assert_eq!(schema["properties"]["id"]["type"], "string");
         assert_eq!(schema["properties"]["mode"]["type"], "string");
         assert_eq!(schema["properties"]["mode"]["default"], "all");
+        assert_eq!(schema["properties"]["expand"]["type"], "array");
+        assert_eq!(
+            schema["properties"]["expand"]["default"],
+            json!(["first", "second"])
+        );
         assert_eq!(schema["additionalProperties"], false);
         call(input, 3, "List-Topics", json!({"id":"a/b"}));
         assert_ok(output, 3);
@@ -176,7 +181,7 @@ fn postman_query_defaults_and_overrides_reach_the_api() {
             input,
             4,
             "List-Topics",
-            json!({"id":"a/b","mode":"new items"}),
+            json!({"id":"a/b","mode":"new items","expand":["third","fourth"]}),
         );
         assert_ok(output, 4);
     });

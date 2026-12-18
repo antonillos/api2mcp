@@ -171,7 +171,7 @@ Use the collection schema URL in [the example](examples/collection.json). Import
 | --- | --- |
 | URLs | Absolute string, `url.raw` or structured host, protocol, port and path. Collection variables such as `{{baseUrl}}` can supply the host. |
 | Path variables | A segment such as `:id` becomes a required string argument. Supply it at call time. |
-| Query | Simple string parameters. Enabled example values are exposed as schema defaults and sent when omitted. Callers can override them. Remove sensitive examples before import. |
+| Query | Simple string parameters. Repeated keys accept an array of strings and send one query pair per value. Enabled example values are exposed as schema defaults and sent when omitted. Callers can override them. Remove sensitive examples before import. |
 | Headers | Literal `Accept`, `Accept-Language`, `Content-Type` and `X-ITX-User-Action` are forwarded. Other enabled headers cause the request to be skipped. Configure authentication separately. |
 | Body | For raw JSON with `options.raw.language` set to `json`, provide the required `body` argument. Saved bodies are never replayed. |
 | Names | Unique valid IDs stay intact. Spaces become hyphens, so `List Topics` becomes `List-Topics`. Duplicate IDs use their folder path, such as `Admin.topics`. Remaining collisions abort import. |

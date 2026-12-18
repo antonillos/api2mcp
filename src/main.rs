@@ -84,8 +84,8 @@ fn apply_parameters(
             return Err("Unexpected argument");
         }
         if op.query.contains(key) {
-            url.query_pairs_mut()
-                .append_pair(key, value.as_str().ok_or("Expected query string")?);
+            validate_query_value(&op.schema["properties"][key], value)?;
+            append_query_value(url, key, value)?;
         }
     }
     if op.schema["required"]
@@ -100,16 +100,40 @@ fn apply_parameters(
     Ok(())
 }
 
+fn validate_query_value(schema: &Value, value: &Value) -> Result<(), &'static str> {
+    if schema["type"] == "array" {
+        if !value.is_array() {
+            return Err("Expected query array");
+        }
+    } else if !value.is_string() {
+        return Err("Expected query string");
+    }
+    Ok(())
+}
+
 fn apply_query_defaults(
     op: &import::Operation,
     input: &serde_json::Map<String, Value>,
     url: &mut Url,
 ) {
     for key in op.query.iter().filter(|key| !input.contains_key(*key)) {
-        if let Some(default) = op.schema["properties"][key]["default"].as_str() {
-            url.query_pairs_mut().append_pair(key, default);
+        if let Some(default) = op.schema["properties"][key].get("default") {
+            let _ = append_query_value(url, key, default);
         }
     }
+}
+
+fn append_query_value(url: &mut Url, key: &str, value: &Value) -> Result<(), &'static str> {
+    if let Some(values) = value.as_array() {
+        for value in values {
+            url.query_pairs_mut()
+                .append_pair(key, value.as_str().ok_or("Expected query string")?);
+        }
+    } else {
+        url.query_pairs_mut()
+            .append_pair(key, value.as_str().ok_or("Expected query string")?);
+    }
+    Ok(())
 }
 
 fn path_segment<'a>(

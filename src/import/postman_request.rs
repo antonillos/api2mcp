@@ -20,6 +20,10 @@ pub(super) fn parse(
 
 fn add_query_parameters(op: &mut Operation, query: Vec<(String, Option<String>)>) -> Result<()> {
     for (key, default) in query {
+        if op.query.contains(&key) {
+            add_repeated_query(op, &key, default);
+            continue;
+        }
         let mut schema = json!({"type": "string"});
         if let Some(default) = default {
             schema["default"] = json!(default);
@@ -28,6 +32,23 @@ fn add_query_parameters(op: &mut Operation, query: Vec<(String, Option<String>)>
         op.query.push(key);
     }
     Ok(())
+}
+
+fn add_repeated_query(op: &mut Operation, key: &str, default: Option<String>) {
+    let property = &mut op.schema["properties"][key];
+    if property["type"] == "string" {
+        let first = property.get("default").cloned();
+        *property = json!({"type": "array", "items": {"type": "string"}, "default": []});
+        if let Some(first) = first {
+            property["default"].as_array_mut().unwrap().push(first);
+        }
+    }
+    if let Some(default) = default {
+        property["default"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(default));
+    }
 }
 
 fn add_path_parameters(op: &mut Operation, path: &str) -> Result<()> {
