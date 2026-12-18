@@ -12,7 +12,10 @@ use serde_json::Value;
 use std::{path::PathBuf, time::Duration};
 
 #[derive(Parser)]
-#[command(name = "api2mcp")]
+#[command(
+    name = "api2mcp",
+    version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("API2MCP_BUILD_DATE"), ")")
+)]
 struct Cli {
     #[command(subcommand)]
     command: catalog_cli::Command,
@@ -60,12 +63,13 @@ fn request_url(
     input: &serde_json::Map<String, Value>,
 ) -> Result<Url, &'static str> {
     let mut url: Url = op.base.clone();
-    let mut segments = url.path_segments_mut().map_err(|_| "Invalid URL")?;
-    segments.pop_if_empty();
-    for part in op.path.trim_start_matches('/').split('/') {
-        segments.push(path_segment(part, input)?);
+    if !op.path.is_empty() {
+        let mut segments = url.path_segments_mut().map_err(|_| "Invalid URL")?;
+        segments.pop_if_empty();
+        for part in op.path.trim_start_matches('/').split('/') {
+            segments.push(path_segment(part, input)?);
+        }
     }
-    drop(segments);
     apply_parameters(op, input, &mut url)?;
     Ok(url)
 }
@@ -92,7 +96,20 @@ fn apply_parameters(
     {
         return Err("Missing required argument");
     }
+    apply_query_defaults(op, input, url);
     Ok(())
+}
+
+fn apply_query_defaults(
+    op: &import::Operation,
+    input: &serde_json::Map<String, Value>,
+    url: &mut Url,
+) {
+    for key in op.query.iter().filter(|key| !input.contains_key(*key)) {
+        if let Some(default) = op.schema["properties"][key]["default"].as_str() {
+            url.query_pairs_mut().append_pair(key, default);
+        }
+    }
 }
 
 fn path_segment<'a>(
@@ -133,7 +150,10 @@ impl Server {
     ) -> Result<reqwest::Request, &'static str> {
         let input = args.as_object().ok_or("Expected an object")?;
         let url = request_url(op, input)?;
-        let mut request = self.client.request(op.method.clone(), url);
+        let mut request = self
+            .client
+            .request(op.method.clone(), url)
+            .headers(op.headers.clone());
         if let Some(body) = input.get("body") {
             request = request.json(body);
         }
@@ -171,7 +191,7 @@ impl Server {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), &'static str> {
+async fn main() -> Result<std::process::ExitCode, &'static str> {
     let mut argv: Vec<_> = std::env::args_os().collect();
     if let Some(first) = argv.get(1)
         && !matches!(
@@ -185,6 +205,8 @@ async fn main() -> Result<(), &'static str> {
                     | "serve"
                     | "help"
                     | "--help"
+                    | "--version"
+                    | "-V"
                     | "-h"
             )
         )
@@ -201,5 +223,6 @@ async fn main() -> Result<(), &'static str> {
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|_| "Cannot initialize HTTP client")?;
-    protocol::serve(Server { tools, client }, &args).await
+    protocol::serve(Server { tools, client }, &args).await?;
+    Ok(std::process::ExitCode::SUCCESS)
 }

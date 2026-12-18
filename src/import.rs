@@ -1,9 +1,13 @@
+mod postman;
+mod postman_request;
+mod postman_url;
 use crate::config::ApiSpec;
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
 
 pub struct Operation {
     pub name: String,
+    pub headers: reqwest::header::HeaderMap,
     pub auth: Option<reqwest::header::HeaderValue>,
     pub confirm: bool,
     pub method: Method,
@@ -47,6 +51,7 @@ fn operation(name: &str, method: &str, base: &str, path: &str) -> Result<Operati
     }
     Ok(Operation {
         name: name.into(),
+        headers: Default::default(),
         auth: None,
         confirm: method != "GET",
         method: method.parse().unwrap(),
@@ -78,6 +83,7 @@ struct Selection<'a> {
     allowed: Option<std::collections::HashSet<String>>,
     seen: std::collections::HashSet<String>,
     operations: Vec<Operation>,
+    skipped: usize,
 }
 
 impl Selection<'_> {
@@ -92,6 +98,7 @@ impl Selection<'_> {
         match parse() {
             Ok(op) => self.operations.push(op),
             Err(reason) if self.allowed.is_none() && !self.existing.contains(name) => {
+                self.skipped += 1;
                 eprintln!("Skipped operation {name:?}: {reason}")
             }
             Err(reason) => return Err(reason),
@@ -167,61 +174,6 @@ fn openapi(doc: &Value, args: &ApiSpec, tools: &mut Selection) -> Result<()> {
     Ok(())
 }
 
-fn postman_url(req: &Value) -> Result<Url> {
-    let raw = req["url"]
-        .as_str()
-        .or_else(|| req["url"]["raw"].as_str())
-        .ok_or("Expected raw URL")?;
-    let url = Url::parse(raw).map_err(|_| "Invalid request URL")?;
-
-    if raw.contains(['{', '}', '%', '?', '#'])
-        || url.path().split('/').any(|p| p.starts_with(':'))
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return Err(UNSUPPORTED_POSTMAN_REQUEST);
-    }
-    Ok(url)
-}
-
-const UNSUPPORTED_POSTMAN_REQUEST: &str =
-    "Expected a literal Postman request without parameters, headers or body";
-
-fn postman_operation(name: &str, req: &Value, base_url: Option<&str>) -> Result<Operation> {
-    let url = postman_url(req)?;
-    if req.get("body").is_some()
-        || req["header"].as_array().is_some_and(|h| !h.is_empty())
-        || req["url"]["query"]
-            .as_array()
-            .is_some_and(|q| !q.is_empty())
-    {
-        return Err(UNSUPPORTED_POSTMAN_REQUEST);
-    }
-    let origin = url.origin().ascii_serialization();
-    operation(
-        name,
-        req["method"].as_str().ok_or("Missing method")?,
-        base_url.unwrap_or(&origin),
-        url.path(),
-    )
-}
-
-fn postman(items: &Value, args: &ApiSpec, tools: &mut Selection) -> Result<()> {
-    for item in items.as_array().ok_or("Invalid collection")? {
-        if let Some(children) = item.get("item") {
-            postman(children, args, tools)?;
-            continue;
-        }
-        let name = item["name"].as_str().ok_or("Missing request name")?;
-        if tools.includes(name) {
-            tools.add(name, || {
-                postman_operation(name, &item["request"], args.base_url.as_deref())
-            })?;
-        }
-    }
-    Ok(())
-}
-
 pub fn load(doc: &Value, args: &ApiSpec) -> Result<Vec<Operation>> {
     if args.allow.is_empty() {
         return Err("Expected at least one allowed operation");
@@ -232,13 +184,14 @@ pub fn load(doc: &Value, args: &ApiSpec) -> Result<Vec<Operation>> {
         Some(args.allow.iter().cloned().collect()),
         &Default::default(),
     )
+    .map(|(ops, _)| ops)
 }
 
 pub fn discover(
     doc: &Value,
     args: &ApiSpec,
     existing: &std::collections::BTreeSet<&str>,
-) -> Result<Vec<Operation>> {
+) -> Result<(Vec<Operation>, usize)> {
     collect(doc, args, None, existing)
 }
 
@@ -247,8 +200,9 @@ fn collect(
     args: &ApiSpec,
     allowed: Option<std::collections::HashSet<String>>,
     existing: &std::collections::BTreeSet<&str>,
-) -> Result<Vec<Operation>> {
+) -> Result<(Vec<Operation>, usize)> {
     let mut tools = Selection {
+        skipped: 0,
         existing,
         allowed,
         seen: Default::default(),
@@ -259,7 +213,7 @@ fn collect(
     } else if doc["info"]["schema"]
         == "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
     {
-        postman(&doc["item"], args, &mut tools)?;
+        postman::collect(doc, args, &mut tools)?;
     } else {
         return Err("Expected OpenAPI 3.x or Postman Collection v2.1");
     }
@@ -269,5 +223,5 @@ fn collect(
     {
         return Err("Unknown or ambiguous operation");
     }
-    Ok(tools.operations)
+    Ok((tools.operations, tools.skipped))
 }

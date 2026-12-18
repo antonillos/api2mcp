@@ -95,7 +95,7 @@ fn read_definition(file: &Path) -> Result<(PathBuf, Value)> {
 }
 
 impl Catalog {
-    pub fn discover(file: &Path, name: String, base_url: Option<String>) -> Result<Self> {
+    pub fn discover(file: &Path, name: String, base_url: Option<String>) -> Result<(Self, usize)> {
         Self::scan(file, name, base_url, &BTreeSet::new())
     }
 
@@ -104,7 +104,7 @@ impl Catalog {
         name: String,
         base_url: Option<String>,
         existing: &BTreeSet<&str>,
-    ) -> Result<Self> {
+    ) -> Result<(Self, usize)> {
         if !valid_name(&name) {
             return Err("Invalid API name");
         }
@@ -112,7 +112,8 @@ impl Catalog {
         let mut tools = BTreeMap::new();
         let mut bases = BTreeSet::new();
         let args = ApiSpec::from_catalog(spec.clone(), vec![], base_url.clone(), None, None, None);
-        for op in import::discover(&doc, &args, existing)? {
+        let (operations, skipped) = import::discover(&doc, &args, existing)?;
+        for op in operations {
             let id = op.name;
             bases.insert(op.base.to_string());
             tools.insert(
@@ -125,9 +126,7 @@ impl Catalog {
                 },
             );
         }
-        if tools.is_empty() {
-            return Err("No supported operations found");
-        }
+
         let url = base_url.or_else(|| {
             if bases.len() == 1 {
                 bases.pop_first()
@@ -135,16 +134,19 @@ impl Catalog {
                 None
             }
         });
-        Ok(Self {
-            name,
-            spec,
-            connection: Connection {
-                url,
-                ..Default::default()
+        Ok((
+            Self {
+                name,
+                spec,
+                connection: Connection {
+                    url,
+                    ..Default::default()
+                },
+                tools,
+                profiles: BTreeMap::new(),
             },
-            tools,
-            profiles: BTreeMap::new(),
-        })
+            skipped,
+        ))
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self> {
@@ -173,12 +175,15 @@ impl Catalog {
     pub fn update(&mut self, path: &Path) -> Result<Vec<String>> {
         let source = path.parent().unwrap_or(Path::new("")).join(&self.spec);
         let existing = self.tools.keys().map(String::as_str).collect();
-        let mut discovered = Self::scan(
+        let (mut discovered, _) = Self::scan(
             &source,
             self.name.clone(),
             self.connection.url.clone(),
             &existing,
         )?;
+        if discovered.tools.is_empty() {
+            return Err("No supported operations found");
+        }
         let mut changes = Vec::new();
         let mut revoked = BTreeSet::new();
         for (id, rule) in &mut discovered.tools {
@@ -216,6 +221,27 @@ impl Catalog {
         }
         self.tools = discovered.tools;
         Ok(changes)
+    }
+
+    pub fn select_import(&mut self, ids: &[String]) -> Result<()> {
+        let resolved = ids
+            .iter()
+            .map(|id| {
+                if self.tools.contains_key(id) {
+                    return Ok(id.clone());
+                }
+                let mut matches = self.tools.iter().filter(|(_, r)| {
+                    r.method == "GET" && r.path.strip_prefix('/') == Some(id.as_str())
+                });
+                let (name, _) = matches.next().ok_or("Unknown operation ID")?;
+                if matches.next().is_some() {
+                    return Err("Ambiguous GET path");
+                }
+                eprintln!("Selected GET /{id} as {name}");
+                Ok(name.clone())
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.select(&resolved)
     }
 
     pub fn select(&mut self, ids: &[String]) -> Result<()> {

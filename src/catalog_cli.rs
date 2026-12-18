@@ -1,6 +1,7 @@
 use crate::{Args, catalog::Catalog, config};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -56,7 +57,8 @@ pub enum Command {
     Serve(Args),
 }
 
-pub fn run(command: Command) -> Result<(), &'static str> {
+pub fn run(command: Command) -> Result<ExitCode, &'static str> {
+    let success = |()| ExitCode::SUCCESS;
     match command {
         Command::Import {
             file,
@@ -65,14 +67,17 @@ pub fn run(command: Command) -> Result<(), &'static str> {
             base_url,
             allow,
         } => import(&file, name, output, base_url, &allow),
-        Command::Update { config, dry_run } => update(&config, dry_run),
-        Command::List { config } => Catalog::read(&config).map(|catalog| list(&catalog)),
+        Command::Update { config, dry_run } => update(&config, dry_run).map(success),
+        Command::List { config } => Catalog::read(&config).map(|catalog| {
+            list(&catalog);
+            ExitCode::SUCCESS
+        }),
         Command::Configure {
             config,
             allow,
             none,
-        } => configure(&config, allow, none),
-        Command::Validate { config, profile } => validate(config, profile),
+        } => configure(&config, allow, none).map(success),
+        Command::Validate { config, profile } => validate(config, profile).map(success),
         Command::Serve(_) => unreachable!("serve runs in the async entry point"),
     }
 }
@@ -83,11 +88,17 @@ fn import(
     output: Option<PathBuf>,
     base_url: Option<String>,
     allow: &[String],
-) -> Result<(), &'static str> {
+) -> Result<ExitCode, &'static str> {
     let path = output.unwrap_or_else(|| PathBuf::from(format!("{name}.yaml")));
-    let mut catalog = Catalog::discover(file, name, base_url)?;
-    catalog.select(allow)?;
-    save_selection(&path, &catalog, true)
+    let (mut catalog, skipped) = Catalog::discover(file, name, base_url)?;
+    let count = catalog.tools.len();
+    println!("Imported {count} of {}, {skipped} skipped", count + skipped);
+    if count == 0 {
+        return Err("No supported operations found");
+    }
+    catalog.select_import(allow)?;
+    save_selection(&path, &catalog, true)?;
+    Ok(ExitCode::from(if skipped == 0 { 0 } else { 3 }))
 }
 
 fn update(config: &Path, dry_run: bool) -> Result<(), &'static str> {

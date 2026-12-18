@@ -2,6 +2,19 @@
 
 Run selected REST operations as MCP tools over stdio or Streamable HTTP using the Rust MCP SDK (rmcp). Use trusted definitions and review the selected operations, destination and response data before connecting a client.
 
+## Install from source
+
+On macOS or Linux, copy or clone the repository to the target machine. Install current stable Rust with Cargo and a C toolchain. On macOS, install the Xcode Command Line Tools. On Linux, install pkg-config and the OpenSSL development headers.
+
+```sh
+./install.sh
+"$HOME/.local/bin/api2mcp" --version
+```
+
+`api2mcp --version` (or `-V`) prints the package version and UTC build time, for example `api2mcp 0.1.0 (2026.12.15.16.45)`.
+
+Run the script as your regular user. It builds a release binary using `Cargo.lock` and installs it in `~/.local/bin`. Add that directory to your `PATH` to run `api2mcp` by name. To choose another destination, run `INSTALL_DIR="$HOME/bin" ./install.sh`. Rerunning the script replaces the installed binary.
+
 ## Create a tool catalog
 
 Build with `cargo build`. Run these commands from the repository root.
@@ -149,7 +162,31 @@ OpenCode expands the environment reference. All clients with this token can invo
 - GET, POST, PUT, PATCH and DELETE. Tools can change remote data. Only enable operations you intend the client to execute.
 - OpenAPI 3.x JSON or YAML with explicit operationId. URL precedence is CLI override, then the first operation, path or document server. Use absolute HTTP(S) URLs without server variables. The override replaces the entire base including its path prefix.
 - Use whole-segment path placeholders and inline query parameters. Both take strings. The reserved argument `body` accepts arbitrary JSON for application/json request bodies. Schema validation, references, parameter overrides, header/cookie parameters and complex serialization are outside this subset.
-- Postman Collection v2.1.0 JSON with the canonical schema URL shown in examples/collection.json. Nested folders are supported. Select by exact request name. Use literal absolute URLs (string or url.raw) with simple unescaped paths, no query, headers or body. The override replaces the origin and prepends its path. Scripts, tests, inherited authentication, variables and saved examples are ignored. Scripts never run.
+
+### Postman Collection v2.1.0
+
+Use the collection schema URL in [the example](examples/collection.json). Import a local export with `api2mcp import collection.json --name information`. Review the generated IDs with `api2mcp list --config information.yaml` before selecting tools.
+
+| Feature | Behavior |
+| --- | --- |
+| URLs | Absolute string, `url.raw` or structured host, protocol, port and path. Collection variables such as `{{baseUrl}}` can supply the host. |
+| Path variables | A segment such as `:id` becomes a required string argument. Supply it at call time. |
+| Query | Simple string parameters. Enabled example values are exposed as schema defaults and sent when omitted. Callers can override them. Remove sensitive examples before import. |
+| Headers | Literal `Accept` and `Content-Type` are forwarded. Other enabled headers cause the request to be skipped. Configure authentication separately. |
+| Body | For raw JSON with `options.raw.language` set to `json`, provide the required `body` argument. Saved bodies are never replayed. |
+| Names | Unique valid IDs stay intact. Spaces become hyphens, so `List Topics` becomes `List-Topics`. Duplicate IDs use their folder path, such as `Admin.topics`. Remaining collisions abort import. |
+| Scripts | Pre-request scripts and tests never run. Saved examples and inherited auth are ignored. |
+
+When importing, `--allow topics` first matches the exact tool ID. If it is absent, it can select a unique GET path such as `/topics`. The catalog records the generated ID. Use that ID for subsequent configuration and MCP calls. For same-folder duplicates, the importer uses the folder, HTTP method and path to distinguish the requests.
+
+Import prints the number of discovered, imported and skipped requests. Exit code 0 indicates a complete import. Exit code 3 means the catalog was written with some requests skipped, even without `--allow`. A fatal error such as no supported operations or an unknown selection returns 1 and leaves the destination untouched.
+
+Keep private exports and generated catalogs under `tests/collections/`. Git ignores this directory. To check a local collection without sending HTTP requests, run the following commands.
+
+```sh
+api2mcp import tests/collections/example.json --name local --output tests/collections/local.yaml
+api2mcp list --config tests/collections/local.yaml
+```
 
 ## REST API bearer credentials
 
