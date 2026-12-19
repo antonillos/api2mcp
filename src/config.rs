@@ -70,7 +70,7 @@ pub fn load(args: &Args) -> Result<Vec<import::Operation>, &'static str> {
 }
 
 fn load_file(path: &Path, profile: Option<&str>) -> Result<Vec<import::Operation>, &'static str> {
-    let bytes = std::fs::read(path).map_err(|_| "Cannot read configuration")?;
+    let bytes = std::fs::read(path).map_err(config_read_error)?;
     let doc: serde_json::Value =
         serde_yaml_ng::from_slice(&bytes).map_err(|_| "Invalid API configuration")?;
     if doc.get("apis").is_none() {
@@ -82,6 +82,18 @@ fn load_file(path: &Path, profile: Option<&str>) -> Result<Vec<import::Operation
     let config: Config =
         serde_yaml_ng::from_slice(&bytes).map_err(|_| "Invalid API configuration")?;
     config.operations(path.parent().unwrap_or(Path::new("")))
+}
+
+fn config_read_error(error: std::io::Error) -> &'static str {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => {
+            "Cannot read configuration: file not found; check the --config path and client registration"
+        }
+        std::io::ErrorKind::PermissionDenied => {
+            "Cannot read configuration: permission denied; check file and directory access"
+        }
+        _ => "Cannot read configuration: check the --config path and file access",
+    }
 }
 
 impl Config {

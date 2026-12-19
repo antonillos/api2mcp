@@ -27,6 +27,12 @@ The skill installer uses the `.api2mcp-setup.lock` directory under the selected 
 
 The installer rechecks destinations before replacement and rejects symlinks, but does not coordinate with external editors; a concurrent change between the check and publication can still be overwritten. Avoid concurrent changes during installation and recovery.
 
+## Protect catalog references
+
+Before deleting, moving, replacing, or cleaning a catalog, inventory references in known MCP clients, including relevant project-local and global configuration and other sources the user identifies. Check relative paths using the correct client working directory when known, and identify equivalent paths through symlinks where safe, without changing configuration. Report sources and scopes actually inspected, affected registrations and potential breakage, and coverage gaps including inaccessible locations, permission failures, and paths, working directories, or symlinks that cannot be resolved. Never claim an inventory is complete or that references are absent without sufficient verified coverage. Inspect only registration fields needed to identify references, not tokens, and do not call APIs. Obtain explicit authorization separately for each catalog mutation (deletion, move, replacement, or cleanup) and independently for each client registration change. Do not change client configuration by default or reroute registrations automatically; preserve the catalog and registrations until the user decides.
+
+If global OpenCode JSON and JSONC files coexist, leave both untouched and postpone registration, or consult OpenCode documentation and resolve the conflict under applicable policies with explicit authorization for each change. Do not infer precedence or bypass the refusal. Only after resolution, separately authorize `agent update opencode` for an existing local api2mcp registration, if needed.
+
 ## Register a catalog with an agent
 
 After creating a catalog, register it with OpenCode or Codex:

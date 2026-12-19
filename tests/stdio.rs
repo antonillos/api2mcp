@@ -3,6 +3,23 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::process::{Command, Stdio};
 
+#[test]
+fn missing_config_stderr_does_not_expose_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("secret-path-value.yaml");
+    let output = Command::new(env!("CARGO_BIN_EXE_api2mcp"))
+        .args(["serve", "--config"])
+        .arg(path)
+        .env("TEST_SECRET", "secret-token-value")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("file not found"));
+    assert!(!stderr.contains("secret-path-value"));
+    assert!(!stderr.contains("secret-token-value"));
+}
+
 fn session(file: &str, tool: &str, base: &str, args: Value) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_api2mcp"))
         .args([file, "--allow", tool, "--base-url", base])

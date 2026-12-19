@@ -1,5 +1,19 @@
-use super::{ApiSpec, bearer_header, decode_keychain};
+use super::{ApiSpec, bearer_header, config_read_error, decode_keychain};
 use serde_json::json;
+
+#[test]
+fn config_read_errors_are_actionable_and_redacted() {
+    use std::io::{Error, ErrorKind};
+    for (kind, expected) in [
+        (ErrorKind::NotFound, "file not found"),
+        (ErrorKind::PermissionDenied, "permission denied"),
+        (ErrorKind::Other, "check the --config path"),
+    ] {
+        let message = config_read_error(Error::new(kind, "secret-value"));
+        assert!(message.contains(expected));
+        assert!(!message.contains("secret-value"));
+    }
+}
 
 #[test]
 fn strips_keychain_newline_and_protects_the_bearer_header() {
