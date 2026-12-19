@@ -1,3 +1,4 @@
+mod agent;
 mod catalog;
 mod catalog_cli;
 mod config;
@@ -216,12 +217,29 @@ impl Server {
 
 #[tokio::main]
 async fn main() -> Result<std::process::ExitCode, &'static str> {
+    let argv = command_arguments();
+    let args = match Cli::parse_from(argv).command {
+        catalog_cli::Command::Serve(args) => args,
+        command => return catalog_cli::run(command),
+    };
+    let tools = config::load(&args)?;
+    let client = Client::builder()
+        .redirect(redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|_| "Cannot initialize HTTP client")?;
+    protocol::serve(Server { tools, client }, &args).await?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn command_arguments() -> Vec<std::ffi::OsString> {
     let mut argv: Vec<_> = std::env::args_os().collect();
     if let Some(first) = argv.get(1)
         && !matches!(
             first.to_str(),
             Some(
-                "import"
+                "agent"
+                    | "import"
                     | "update"
                     | "configure"
                     | "list"
@@ -237,16 +255,5 @@ async fn main() -> Result<std::process::ExitCode, &'static str> {
     {
         argv.insert(1, "serve".into());
     }
-    let args = match Cli::parse_from(argv).command {
-        catalog_cli::Command::Serve(args) => args,
-        command => return catalog_cli::run(command),
-    };
-    let tools = config::load(&args)?;
-    let client = Client::builder()
-        .redirect(redirect::Policy::none())
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|_| "Cannot initialize HTTP client")?;
-    protocol::serve(Server { tools, client }, &args).await?;
-    Ok(std::process::ExitCode::SUCCESS)
+    argv
 }

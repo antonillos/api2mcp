@@ -5,6 +5,11 @@ use std::process::ExitCode;
 
 #[derive(clap::Subcommand)]
 pub enum Command {
+    /// Register a catalog with an MCP client
+    Agent {
+        #[command(subcommand)]
+        action: crate::agent::Action,
+    },
     /// Discover operations and create a new catalog. Tools start disabled unless selected.
     Import {
         /// Trusted OpenAPI document or Postman collection
@@ -60,6 +65,7 @@ pub enum Command {
 pub fn run(command: Command) -> Result<ExitCode, &'static str> {
     let success = |()| ExitCode::SUCCESS;
     match command {
+        other @ (Command::Agent { .. } | Command::Serve(_)) => run_agent(other),
         Command::Import {
             file,
             name,
@@ -68,17 +74,20 @@ pub fn run(command: Command) -> Result<ExitCode, &'static str> {
             allow,
         } => import(&file, name, output, base_url, &allow),
         Command::Update { config, dry_run } => update(&config, dry_run).map(success),
-        Command::List { config } => Catalog::read(&config).map(|catalog| {
-            list(&catalog);
-            ExitCode::SUCCESS
-        }),
+        Command::List { config } => list_catalog(&config).map(success),
         Command::Configure {
             config,
             allow,
             none,
         } => configure(&config, allow, none).map(success),
         Command::Validate { config, profile } => validate(config, profile).map(success),
-        Command::Serve(_) => unreachable!("serve runs in the async entry point"),
+    }
+}
+
+fn run_agent(command: Command) -> Result<ExitCode, &'static str> {
+    match command {
+        Command::Agent { action } => crate::agent::run(action).map(|()| ExitCode::SUCCESS),
+        _ => unreachable!("serve runs in the async entry point"),
     }
 }
 
@@ -150,6 +159,12 @@ fn validate(config: PathBuf, profile: Option<String>) -> Result<(), &'static str
         ..Default::default()
     })?;
     println!("Valid configuration ({} tools)", tools.len());
+    Ok(())
+}
+
+fn list_catalog(path: &Path) -> Result<(), &'static str> {
+    let catalog = Catalog::read(path)?;
+    list(&catalog);
     Ok(())
 }
 

@@ -15,6 +15,30 @@ On macOS or Linux, copy or clone the repository to the target machine. Install c
 
 Run the script as your regular user. It builds a release binary using `Cargo.lock` and installs it in `~/.local/bin`. Add that directory to your `PATH` to run `api2mcp` by name. To choose another destination, run `INSTALL_DIR="$HOME/bin" ./install.sh`. Rerunning the script replaces the installed binary.
 
+## Register a catalog with an agent
+
+After creating a catalog, register it with OpenCode or Codex:
+
+```sh
+api2mcp agent install opencode --config /absolute/path/to/catalog.yaml --name my-api
+api2mcp agent install codex --config /absolute/path/to/catalog.yaml --name my-api
+```
+
+The catalog must already exist. The registration uses the current `api2mcp` executable with `serve --config` and the absolute catalog path. The default name is `api2mcp`. Each catalog supplies the REST destination and selected operations.
+
+OpenCode uses its version 1 configuration format by default. Pass `--opencode-version 2` for OpenCode v2. The command creates the user configuration atomically when the target file is absent. If the file exists or another process creates it first, the command refuses to replace it. An existing `opencode.jsonc` also requires a manual merge.
+
+Use `--print` to generate the configuration without writing any files. For example, to prepare a registration for an existing OpenCode v2 configuration, run the following command.
+
+```sh
+api2mcp agent install opencode --opencode-version 2 \
+  --config /absolute/path/to/catalog.yaml --name my-api --print
+```
+
+Merge the printed server entry into `mcp` for OpenCode v1 or `mcp.servers` for v2. For Codex, add the printed TOML table to your configuration. Choose a name that is unused in the client. Close the client before editing its configuration to reduce the chance of concurrent changes.
+
+After creating the configuration or merging a printed registration, restart the client or start a new session to load the registration.
+
 ## Create a tool catalog
 
 Build with `cargo build`. Run these commands from the repository root.
