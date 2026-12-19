@@ -52,6 +52,91 @@ fn install_opencode(root: &std::path::Path, flags: &[&str]) -> std::process::Out
 }
 
 #[test]
+fn opencode_file_choice_edits_only_selected_file_and_refuses_sibling_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = dir.path().join("opencode");
+    fs::create_dir(&client).unwrap();
+    let json = client.join("opencode.json");
+    let jsonc = client.join("opencode.jsonc");
+    fs::write(&json, "{}").unwrap();
+    fs::write(&jsonc, "{ /* retain */ }").unwrap();
+
+    for (choice, target, sibling) in [("json", &json, &jsonc), ("jsonc", &jsonc, &json)] {
+        let flags = ["--opencode-file", choice, "--name", choice];
+        let original_sibling = fs::read(sibling).unwrap();
+        let original_target = fs::read_to_string(target).unwrap();
+        let installed = install_opencode(dir.path(), &flags);
+        assert!(installed.status.success(), "{installed:?}");
+        let updated = fs::read_to_string(target).unwrap();
+        assert!(updated.ends_with(&original_target[1..]));
+        assert!(updated.contains(&format!("\"{choice}\":")));
+        assert_eq!(fs::read(sibling).unwrap(), original_sibling);
+
+        let conflicting = install_opencode(
+            dir.path(),
+            &[
+                "--opencode-file",
+                if choice == "json" { "jsonc" } else { "json" },
+                "--name",
+                choice,
+            ],
+        );
+        assert!(!conflicting.status.success());
+        assert!(
+            String::from_utf8_lossy(&conflicting.stderr)
+                .contains("other global configuration file")
+        );
+        assert_eq!(fs::read(sibling).unwrap(), original_sibling);
+        assert_eq!(fs::read_to_string(target).unwrap(), updated);
+    }
+}
+
+#[test]
+fn opencode_file_choice_requires_the_selected_file_to_exist() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = dir.path().join("opencode");
+    fs::create_dir(&client).unwrap();
+    let json = client.join("opencode.json");
+    let jsonc = client.join("opencode.jsonc");
+    fs::write(&json, "{}").unwrap();
+
+    let missing = install_opencode(dir.path(), &["--opencode-file", "jsonc"]);
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr)
+            .contains("Selected OpenCode configuration file does not exist")
+    );
+    assert_eq!(fs::read_to_string(&json).unwrap(), "{}");
+    assert!(!jsonc.exists());
+    assert!(
+        install_opencode(dir.path(), &["--opencode-file", "json"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn codex_install_rejects_opencode_file_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_api2mcp"))
+        .args([
+            "agent",
+            "install",
+            "codex",
+            "--config",
+            "catalog.yaml",
+            "--opencode-file",
+            "json",
+        ])
+        .env("CODEX_HOME", dir.path())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("supported only for OpenCode"));
+    assert!(!dir.path().join("config.toml").exists());
+}
+
+#[test]
 fn opencode_merges_existing_json_and_is_idempotent() {
     let dir = tempfile::tempdir().unwrap();
     let client = dir.path().join("opencode");

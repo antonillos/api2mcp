@@ -68,6 +68,27 @@ fn installer_creates_updates_and_preserves_existing_registration() {
 }
 
 #[test]
+fn selected_install_detects_sibling_change_before_publication() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    let path = dir.join("opencode.json");
+    let sibling = dir.join("opencode.jsonc");
+    fs::write(&path, "{}").unwrap();
+    fs::write(&sibling, "{}").unwrap();
+    let registration = snippet("first");
+    let result = super::install_selected_before_publish(
+        &dir,
+        "first",
+        &registration,
+        super::OpenCodeFile::Json,
+        || fs::write(&sibling, &registration).unwrap(),
+    );
+    assert_eq!(result, Err(super::CHANGED));
+    assert_eq!(fs::read_to_string(path).unwrap(), "{}");
+    assert_eq!(fs::read_to_string(sibling).unwrap(), registration);
+}
+
+#[test]
 fn remover_detects_new_registration_in_sibling_before_publication() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().canonicalize().unwrap();

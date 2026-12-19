@@ -31,7 +31,7 @@ The installer rechecks destinations before replacement and rejects symlinks, but
 
 Before deleting, moving, replacing, or cleaning a catalog, inventory references in known MCP clients, including relevant project-local and global configuration and other sources the user identifies. Check relative paths using the correct client working directory when known, and identify equivalent paths through symlinks where safe, without changing configuration. Report sources and scopes actually inspected, affected registrations and potential breakage, and coverage gaps including inaccessible locations, permission failures, and paths, working directories, or symlinks that cannot be resolved. Never claim an inventory is complete or that references are absent without sufficient verified coverage. Inspect only registration fields needed to identify references, not tokens, and do not call APIs. Obtain explicit authorization separately for each catalog mutation (deletion, move, replacement, or cleanup) and independently for each client registration change. Do not change client configuration by default or reroute registrations automatically; preserve the catalog and registrations until the user decides.
 
-If global OpenCode JSON and JSONC files coexist, leave both untouched and postpone registration, or consult OpenCode documentation and resolve the conflict under applicable policies with explicit authorization for each change. Do not infer precedence or bypass the refusal. Only after resolution, separately authorize `agent update opencode` for an existing local api2mcp registration, if needed.
+If both global OpenCode files coexist, inspect both when inventorying catalog references. An explicit file choice applies to new installations. Updates still require resolving the conflict first.
 
 ## Register a catalog with an agent
 
@@ -44,7 +44,7 @@ api2mcp agent install codex --config /absolute/path/to/catalog.yaml --name my-ap
 
 The catalog must already exist. The registration uses the current `api2mcp` executable with `serve --config` and the absolute catalog path; it does not invoke or require the `opencode` executable. Registration changes global client configuration, so obtain separate user approval. The default name is `api2mcp`. Each catalog supplies the REST destination and selected operations. Use `agent install` for a new registration and `agent update opencode` only for an existing local api2mcp registration whose executable or catalog path must change.
 
-OpenCode registration adds the named server under `mcp.servers` in the global OpenCode V2 configuration (`$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`). It creates `opencode.json` if neither global file exists. If exactly one exists, it edits that file in place without reformatting unrelated settings or comments. If both `opencode.json` and `opencode.jsonc` exist, it refuses to choose between them. Do not infer precedence or delete, edit, rename, or merge either file automatically; require an explicit safe decision and follow applicable recovery instructions before retrying.
+OpenCode registration adds the named server under `mcp.servers` in the global OpenCode V2 configuration (`$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`). With no explicit file choice, it creates `opencode.json` if neither exists, edits the only existing file if there is one, and requires a choice if both exist. The bundled setup skill asks which absolute path to use and offers Cancel. For a CLI install, pass `--opencode-file json` or `--opencode-file jsonc` after choosing the existing file. Install preserves unrelated settings and comments. With an explicit choice it checks both files before publishing and refuses to write if the registration name is already present in the other file.
 
 Running the same install again leaves the file unchanged. A different command for the same name is a conflict. To change the command of an existing local `api2mcp` registration in OpenCode, use the separate update command:
 
@@ -65,7 +65,7 @@ api2mcp agent install opencode \
   --config /absolute/path/to/catalog.yaml --name my-api --print
 ```
 
-Merge the printed server entry into `mcp.servers` for OpenCode v2 only after the user has approved the target configuration. For Codex, add the printed TOML table only with the user's approval. Choose a name that is unused in the client. Close the client before editing its configuration to reduce the chance of concurrent changes. If both global OpenCode files exist, do not use `--print` or a manual merge to bypass the install refusal; obtain an explicit safe resolution and follow applicable recovery instructions first.
+Merge the printed server entry into `mcp.servers` for OpenCode v2 only after the user has approved the target configuration. For Codex, add the printed TOML table only with the user's approval. Choose a name that is unused in the client. Close the client before editing its configuration to reduce the chance of concurrent changes. If both global OpenCode files exist, use the approved `--opencode-file` choice for the install.
 
 OpenCode V2 watches configuration changes; use `/reload` if you need to force a reload. For Codex, start a new session to load the registration. api2mcp advertises its icon in the MCP initialization response for clients that display server icons.
 

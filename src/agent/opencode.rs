@@ -10,7 +10,7 @@ use jsonc_parser::{
     ast::{Object, ObjectProp, StringLit, Value},
 };
 
-use super::RegistrationMode;
+use super::{OpenCodeFile, RegistrationMode};
 
 const INVALID: &str = "Invalid OpenCode configuration";
 const CONFLICT: &str = "Conflicting OpenCode registration";
@@ -26,6 +26,41 @@ const LOCK_ERROR: &str = "Cannot lock OpenCode configuration directory";
 
 pub(super) fn install(dir: &Path, name: &str, snippet: &str) -> Result<(), &'static str> {
     register_before_publish(dir, name, snippet, RegistrationMode::Install, || {})
+}
+
+pub(super) fn install_selected(
+    dir: &Path,
+    name: &str,
+    snippet: &str,
+    choice: OpenCodeFile,
+) -> Result<(), &'static str> {
+    install_selected_before_publish(dir, name, snippet, choice, || {})
+}
+
+fn install_selected_before_publish(
+    dir: &Path,
+    name: &str,
+    snippet: &str,
+    choice: OpenCodeFile,
+    before_publish: impl FnOnce(),
+) -> Result<(), &'static str> {
+    let (dir, lock) = resolve_and_lock(dir)?;
+    let (plain, commented) = read_global_configs(&dir)?;
+    let jsonc = choice == OpenCodeFile::Jsonc;
+    let (selected, sibling) = if jsonc {
+        (&commented, &plain)
+    } else {
+        (&plain, &commented)
+    };
+    let (original, output) = selected.prepare_install(sibling, name, snippet, jsonc)?;
+    if let Some(output) = output {
+        before_publish();
+        persist(&dir, &selected.path, Some(original), &output, || {
+            validate_global_snapshots(&dir, &lock, selected, sibling)
+        })?;
+    }
+    println!("Registered {name} in {}", selected.path.display());
+    Ok(())
 }
 
 pub(super) fn update(dir: &Path, name: &str, snippet: &str) -> Result<(), &'static str> {
@@ -48,12 +83,21 @@ fn remove_before_publish(
     let output = removal.apply(&original.0)?;
     before_publish();
     persist(&dir, path, Some(original), &output, || {
-        validate_lock(&dir, &lock)?;
-        plain.revalidate()?;
-        commented.revalidate()
+        validate_global_snapshots(&dir, &lock, &plain, &commented)
     })?;
     println!("Removed {name} from {}", path.display());
     Ok(())
+}
+
+fn validate_global_snapshots(
+    dir: &Path,
+    lock: &fs::File,
+    first: &ConfigSnapshot,
+    second: &ConfigSnapshot,
+) -> Result<(), &'static str> {
+    validate_lock(dir, lock)?;
+    first.revalidate()?;
+    second.revalidate()
 }
 
 fn read_global_configs(dir: &Path) -> Result<(ConfigSnapshot, ConfigSnapshot), &'static str> {
@@ -90,6 +134,32 @@ impl ConfigSnapshot {
         Ok(())
     }
 
+    fn prepare_install(
+        &self,
+        sibling: &Self,
+        name: &str,
+        snippet: &str,
+        jsonc: bool,
+    ) -> Result<(&Snapshot, Option<String>), &'static str> {
+        let original = self
+            .original
+            .as_ref()
+            .ok_or("Selected OpenCode configuration file does not exist")?;
+        if sibling.locate(name, !jsonc)?.is_some() {
+            return Err(
+                "OpenCode registration name already exists in the other global configuration file",
+            );
+        }
+        let output = registration_output(
+            Some(original),
+            name,
+            snippet,
+            RegistrationMode::Install,
+            jsonc,
+        )?;
+        Ok((original, output))
+    }
+
     fn locate(&self, name: &str, jsonc: bool) -> Result<Option<RemovalTarget<'_>>, &'static str> {
         let Some(original) = &self.original else {
             return Ok(None);
@@ -120,8 +190,7 @@ fn register_before_publish(
     mode: RegistrationMode,
     before_publish: impl FnOnce(),
 ) -> Result<(), &'static str> {
-    let dir = resolve_directory(dir)?;
-    let lock = lock_directory(&dir)?;
+    let (dir, lock) = resolve_and_lock(dir)?;
     let path = select(&dir)?;
     let original = snapshot(&path)?;
     let jsonc = path
@@ -148,11 +217,19 @@ fn registration_output(
     let command: serde_json::Value = serde_json::from_str(snippet).map_err(|_| INVALID)?;
     let Some(file) = original else {
         return match mode {
-            RegistrationMode::Install => Ok(Some(format!("{snippet}\n"))),
+            RegistrationMode::Install | RegistrationMode::InstallSelected(_) => {
+                Ok(Some(format!("{snippet}\n")))
+            }
             RegistrationMode::Update => Err(MISSING),
         };
     };
     merge(&file.0, name, &command["mcp"]["servers"][name], mode, jsonc)
+}
+
+fn resolve_and_lock(dir: &Path) -> Result<(PathBuf, fs::File), &'static str> {
+    let dir = resolve_directory(dir)?;
+    let lock = lock_directory(&dir)?;
+    Ok((dir, lock))
 }
 
 fn resolve_directory(dir: &Path) -> Result<PathBuf, &'static str> {
@@ -331,7 +408,9 @@ fn insert_or_missing(
     mode: RegistrationMode,
 ) -> Result<Option<String>, &'static str> {
     match mode {
-        RegistrationMode::Install => Ok(Some(insert(text, object, key, value))),
+        RegistrationMode::Install | RegistrationMode::InstallSelected(_) => {
+            Ok(Some(insert(text, object, key, value)))
+        }
         RegistrationMode::Update => Err(MISSING),
     }
 }

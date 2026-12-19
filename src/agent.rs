@@ -20,6 +20,9 @@ pub enum Action {
         /// Print registration without changing client configuration
         #[arg(long)]
         print: bool,
+        /// Write to this existing global OpenCode configuration file
+        #[arg(long, value_enum, conflicts_with = "print")]
+        opencode_file: Option<OpenCodeFile>,
     },
     /// Update an existing local api2mcp OpenCode registration
     Update {
@@ -48,9 +51,16 @@ pub enum Client {
     Opencode,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum OpenCodeFile {
+    Json,
+    Jsonc,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RegistrationMode {
     Install,
+    InstallSelected(OpenCodeFile),
     Update,
 }
 
@@ -61,7 +71,8 @@ pub fn run(action: Action) -> Result<(), &'static str> {
             config,
             name,
             print,
-        } => register(client, config, &name, print, RegistrationMode::Install),
+            opencode_file,
+        } => install(client, config, &name, print, opencode_file),
         Action::Update {
             client: Client::Codex,
             ..
@@ -86,6 +97,21 @@ pub fn run(action: Action) -> Result<(), &'static str> {
             name,
         } => remove_opencode(&name),
     }
+}
+
+fn install(
+    client: Client,
+    config: PathBuf,
+    name: &str,
+    print: bool,
+    choice: Option<OpenCodeFile>,
+) -> Result<(), &'static str> {
+    let mode = match (client, choice) {
+        (Client::Codex, Some(_)) => return Err("--opencode-file is supported only for OpenCode"),
+        (Client::Opencode, Some(file)) => RegistrationMode::InstallSelected(file),
+        (_, None) => RegistrationMode::Install,
+    };
+    register(client, config, name, print, mode)
 }
 
 fn remove_opencode(name: &str) -> Result<(), &'static str> {
@@ -120,11 +146,30 @@ fn publish_registration(
         return Ok(());
     }
     let path = config_path(client)?;
-    match (client, mode) {
-        (Client::Opencode, RegistrationMode::Install) => opencode::install(&path, name, snippet),
-        (Client::Opencode, RegistrationMode::Update) => opencode::update(&path, name, snippet),
-        (Client::Codex, RegistrationMode::Install) => install_config(&path, name, snippet),
-        (Client::Codex, RegistrationMode::Update) => Err("Update is supported only for OpenCode"),
+    if matches!(client, Client::Opencode) {
+        return publish_opencode(&path, name, snippet, mode);
+    }
+    match mode {
+        RegistrationMode::Install => install_config(&path, name, snippet),
+        RegistrationMode::InstallSelected(_) => {
+            Err("--opencode-file is supported only for OpenCode")
+        }
+        RegistrationMode::Update => Err("Update is supported only for OpenCode"),
+    }
+}
+
+fn publish_opencode(
+    path: &Path,
+    name: &str,
+    snippet: &str,
+    mode: RegistrationMode,
+) -> Result<(), &'static str> {
+    match mode {
+        RegistrationMode::Install => opencode::install(path, name, snippet),
+        RegistrationMode::InstallSelected(file) => {
+            opencode::install_selected(path, name, snippet, file)
+        }
+        RegistrationMode::Update => opencode::update(path, name, snippet),
     }
 }
 
