@@ -1,4 +1,4 @@
-use crate::{Args, Server};
+use crate::{Args, Server, approvals::Source};
 use axum::{
     Router,
     extract::Request,
@@ -19,11 +19,53 @@ use rmcp::{
 };
 use serde_json::{Value, json};
 
-#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[derive(serde::Serialize, schemars::JsonSchema)]
 struct Approval {
+    /// Choose how to handle this REST request
+    decision: Decision,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[schemars(inline)]
+enum Decision {
+    Cancel,
+    Confirm,
+    #[serde(rename = "Confirm always")]
+    Always,
+}
+
+// Accept one-shot replies from hosts that still use the original boolean form.
+#[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum FormAnswer {
+    Choice { decision: Decision },
+    Legacy(Once),
+}
+
+impl<'de> serde::Deserialize<'de> for Approval {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        FormAnswer::deserialize(deserializer).map(Self::from)
+    }
+}
+
+impl From<FormAnswer> for Approval {
+    fn from(answer: FormAnswer) -> Self {
+        let decision = match answer {
+            FormAnswer::Choice { decision } => decision,
+            FormAnswer::Legacy(Once { confirm: true }) => Decision::Confirm,
+            FormAnswer::Legacy(Once { confirm: false }) => Decision::Cancel,
+        };
+        Self { decision }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Once {
     /// Confirm this REST request
     confirm: bool,
 }
+rmcp::elicit_safe!(Once);
 rmcp::elicit_safe!(Approval);
 
 fn failure(error: &str) -> CallToolResult {
@@ -51,15 +93,27 @@ struct Pending {
     request: reqwest::Request,
 }
 
-struct Api(Arc<Server>, Mutex<HashMap<String, Pending>>, String, bool);
+struct Api {
+    server: Arc<Server>,
+    pending_requests: Mutex<HashMap<String, Pending>>,
+    confirmation_tool: String,
+    structured: bool,
+    source: Source,
+}
 
 impl Api {
-    fn new(server: Arc<Server>, structured: bool) -> Self {
+    fn new(server: Arc<Server>, structured: bool, source: Source) -> Self {
         let mut name = "confirm_request".to_owned();
         while server.tools.iter().any(|op| op.name == name) {
             name.push('_');
         }
-        Self(server, Mutex::default(), name, structured)
+        Self {
+            server,
+            pending_requests: Mutex::default(),
+            confirmation_tool: name,
+            structured,
+            source,
+        }
     }
 
     fn pending(
@@ -71,7 +125,10 @@ impl Api {
         getrandom::fill(&mut random).map_err(|_| "Cannot create confirmation")?;
         let token = u128::from_be_bytes(random);
         let token = format!("{token:032x}");
-        let mut pending = self.1.lock().map_err(|_| "Cannot create confirmation")?;
+        let mut pending = self
+            .pending_requests
+            .lock()
+            .map_err(|_| "Cannot create confirmation")?;
         let now = Instant::now();
         pending.retain(|_, entry| entry.expires > now);
         if pending.len() >= MAX_PENDING || pending.contains_key(&token) {
@@ -82,8 +139,9 @@ impl Api {
             "status": null,
             "elapsed_ms": null,
             "confirmation": {
-                "message": confirmation_prompt(&self.0.tools[operation], &request),
-                "tool": self.2,
+                "message": confirmation_prompt(&self.server.tools[operation], &request),
+                "allowAlways": !self.server.tools[operation].require_each_call,
+                "tool": self.confirmation_tool,
                 "token": token,
                 "expiresInSeconds": CONFIRMATION_TTL.as_secs()
             }
@@ -104,7 +162,7 @@ impl Api {
             return failure("Invalid confirmation arguments");
         };
         let entry = self
-            .1
+            .pending_requests
             .lock()
             .ok()
             .and_then(|mut pending| pending.remove(&answer.token));
@@ -112,8 +170,70 @@ impl Api {
         else {
             return failure("Request not confirmed");
         };
-        self.execute(&self.0.tools[entry.operation], entry.request)
-            .await
+        self.approve(
+            &self.server.tools[entry.operation],
+            entry.request,
+            answer.always,
+        )
+        .await
+    }
+
+    async fn approve(
+        &self,
+        op: &crate::import::Operation,
+        request: reqwest::Request,
+        always: bool,
+    ) -> CallToolResult {
+        if always {
+            if op.require_each_call {
+                return failure("This operation requires confirmation on every call");
+            }
+            if let Err(error) = self.source.grant(op).save() {
+                return failure(error);
+            }
+        }
+        self.execute(op, request).await
+    }
+
+    fn needs_confirmation(&self, op: &crate::import::Operation) -> bool {
+        op.confirm && (op.require_each_call || !self.source.grant(op).saved())
+    }
+
+    async fn confirm(
+        &self,
+        operation: usize,
+        request: reqwest::Request,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        let op = &self.server.tools[operation];
+        if self.structured {
+            return self.pending(operation, request).unwrap_or_else(failure);
+        }
+        let prompt = confirmation_prompt(op, &request);
+        let answer = if op.require_each_call {
+            context
+                .peer
+                .elicit_with_timeout::<Once>(prompt, Some(CONFIRMATION_TTL))
+                .await
+                .map(|answer| answer.map(|once| Approval::from(FormAnswer::Legacy(once))))
+        } else {
+            context
+                .peer
+                .elicit_with_timeout::<Approval>(prompt, Some(CONFIRMATION_TTL))
+                .await
+        };
+        match answer {
+            Ok(Some(Approval {
+                decision: Decision::Confirm,
+            })) => self.execute(op, request).await,
+            Ok(Some(Approval {
+                decision: Decision::Always,
+            })) => self.approve(op, request, true).await,
+            Err(rmcp::service::ElicitationError::CapabilityNotSupported) => {
+                self.pending(operation, request).unwrap_or_else(failure)
+            }
+            _ => failure("Request not confirmed"),
+        }
     }
 
     async fn execute(
@@ -122,7 +242,7 @@ impl Api {
         request: reqwest::Request,
     ) -> CallToolResult {
         let start = Instant::now();
-        let result = self.0.execute(op, request).await;
+        let result = self.server.execute(op, request).await;
         let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         tool_response(result, elapsed_ms)
     }
@@ -133,16 +253,22 @@ impl Api {
 struct ConfirmationAnswer {
     token: String,
     confirm: bool,
+    #[serde(default)]
+    always: bool,
 }
 
 fn confirmation_prompt(op: &crate::import::Operation, request: &reqwest::Request) -> String {
-    format!(
+    let mut prompt = format!(
         "Allow {} to send {} to {}{}?",
         op.name,
         op.method,
         request.url().origin().ascii_serialization(),
         request.url().path()
-    )
+    );
+    if !op.require_each_call {
+        prompt.push_str(&format!(" Confirm always also permits future calls with any arguments for this catalog and profile (base {}, route {:?}).", op.base, op.path));
+    }
+    prompt
 }
 
 impl ServerHandler for Api {
@@ -163,7 +289,7 @@ impl ServerHandler for Api {
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let mut tools: Vec<_> = self
-            .0
+            .server
             .tools
             .iter()
             .map(|op| {
@@ -176,16 +302,17 @@ impl ServerHandler for Api {
                 tool
             })
             .collect();
-        if self.0.tools.iter().any(|op| op.confirm) {
+        if self.server.tools.iter().any(|op| op.confirm) {
             let mut confirmation = Tool::new(
-                self.2.clone(),
+                self.confirmation_tool.clone(),
                 "Resolve a pending REST request. Ask the user first and pass their explicit decision.",
                 Arc::new(
                     json!({
                         "type":"object",
                         "required":["token","confirm"],
                         "additionalProperties":false,
-                        "properties":{"token":{"type":"string"},"confirm":{"type":"boolean"}}
+                        "properties":{"token":{"type":"string"},"confirm":{"type":"boolean"},
+                        "always":{"type":"boolean","default":false,"description":"Only with confirm=true, allowAlways=true and explicit user selection of Confirm always"}}
                     })
                     .as_object()
                     .unwrap()
@@ -204,44 +331,24 @@ impl ServerHandler for Api {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let args = Value::Object(params.arguments.unwrap_or_default());
-        if params.name == self.2 && self.0.tools.iter().any(|op| op.confirm) {
+        if params.name == self.confirmation_tool && self.server.tools.iter().any(|op| op.confirm) {
             return Ok(self.resolve(args).await.into());
         }
         let operation = self
-            .0
+            .server
             .tools
             .iter()
             .position(|op| op.name == params.name)
             .ok_or_else(|| ErrorData::invalid_params("Unknown tool", None))?;
-        let op = &self.0.tools[operation];
-        let request = match self.0.prepare(op, &args) {
+        let op = &self.server.tools[operation];
+        let request = match self.server.prepare(op, &args) {
             Ok(request) => request,
             Err(error) => return Ok(failure(error).into()),
         };
-        if op.confirm && self.3 {
-            return Ok(self
-                .pending(operation, request)
-                .unwrap_or_else(failure)
-                .into());
+        if !self.needs_confirmation(op) {
+            return Ok(self.execute(op, request).await.into());
         }
-        if op.confirm {
-            let prompt = confirmation_prompt(op, &request);
-            match context
-                .peer
-                .elicit_with_timeout::<Approval>(prompt, Some(CONFIRMATION_TTL))
-                .await
-            {
-                Ok(Some(Approval { confirm: true })) => {}
-                Err(rmcp::service::ElicitationError::CapabilityNotSupported) => {
-                    return Ok(self
-                        .pending(operation, request)
-                        .unwrap_or_else(failure)
-                        .into());
-                }
-                _ => return Ok(failure("Request not confirmed").into()),
-            }
-        }
-        Ok(self.execute(op, request).await.into())
+        Ok(self.confirm(operation, request, context).await.into())
     }
 }
 
@@ -262,6 +369,7 @@ fn output_schema() -> Arc<serde_json::Map<String, Value>> {
                     "required":["message","tool","token","expiresInSeconds"],
                     "properties":{
                         "message":{"type":"string"},
+                        "allowAlways":{"type":"boolean"},
                         "tool":{"type":"string"},
                         "token":{"type":"string"},
                         "expiresInSeconds":{"type":"integer"}
@@ -316,7 +424,7 @@ fn authorize(headers: &axum::http::HeaderMap, expected: &[u8]) -> Result<(), Sta
 
 pub async fn serve(server: Server, args: &Args) -> Result<(), &'static str> {
     let structured = std::env::var("API2MCP_CONFIRMATION").as_deref() == Ok("structured");
-    let api = Api::new(Arc::new(server), structured);
+    let api = Api::new(Arc::new(server), structured, Source::new(args)?);
     if let Some(address) = args.listen {
         return serve_http(api, address, args.mcp_token_env.as_deref().unwrap()).await;
     }
@@ -332,7 +440,13 @@ pub async fn serve(server: Server, args: &Args) -> Result<(), &'static str> {
 fn http_router(api: Api, expected: String) -> Router {
     let expected = Arc::new(expected);
     let service = StreamableHttpService::new(
-        move || Ok(Api::new(api.0.clone(), api.3)),
+        move || {
+            Ok(Api::new(
+                api.server.clone(),
+                api.structured,
+                api.source.clone(),
+            ))
+        },
         LocalSessionManager::default().into(),
         StreamableHttpServerConfig::default().with_json_response(false),
     );

@@ -1,4 +1,5 @@
 mod agent;
+mod approvals;
 mod catalog;
 mod catalog_cli;
 mod config;
@@ -240,6 +241,7 @@ fn command_arguments() -> Vec<std::ffi::OsString> {
             first.to_str(),
             Some(
                 "agent"
+                    | "approvals"
                     | "import"
                     | "update"
                     | "configure"

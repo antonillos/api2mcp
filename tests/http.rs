@@ -168,8 +168,8 @@ async fn remote_requires_bearer_and_serves_mcp() {
     };
     assert_eq!(prompt["method"], "elicitation/create", "{prompt}");
     assert_eq!(
-        prompt["params"]["requestedSchema"]["properties"]["confirm"]["type"],
-        "boolean"
+        prompt["params"]["requestedSchema"]["properties"]["decision"]["enum"],
+        json!(["Cancel", "Confirm", "Confirm always"])
     );
     let decline = request()
         .json(&json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"decline"}}))

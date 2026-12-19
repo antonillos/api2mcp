@@ -42,6 +42,12 @@ impl Destination {
 
 fn global_catalog_path(name: &str) -> Result<PathBuf, &'static str> {
     validate_name(name)?;
+    Ok(user_storage()?
+        .join("catalogs")
+        .join(format!("{name}.yaml")))
+}
+
+pub fn user_storage() -> Result<PathBuf, &'static str> {
     let config = match std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
         Some(path) if path.is_absolute() => path,
         _ => std::env::home_dir()
@@ -52,10 +58,7 @@ fn global_catalog_path(name: &str) -> Result<PathBuf, &'static str> {
         return Err("Configuration root must be absolute");
     }
     let config = config.canonicalize().unwrap_or(config);
-    Ok(config
-        .join("api2mcp")
-        .join("catalogs")
-        .join(format!("{name}.yaml")))
+    Ok(config.join("api2mcp"))
 }
 
 fn catalog_path(root: PathBuf, name: &str) -> Result<PathBuf, &'static str> {

@@ -27,7 +27,9 @@ fn delete_pet(answer: Option<Value>, approved: bool) {
     write!(definition, "openapi: 3.1.0\ninfo: {{title: Pets, version: '1'}}\nservers:\n  - url: http://{address}\npaths:\n  /pets/42:\n    delete:\n      operationId: deletePet\n      responses:\n        '200': {{description: Deleted}}\n").unwrap();
     drop(definition);
 
+    let home = tempfile::tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_api2mcp"))
+        .env("XDG_CONFIG_HOME", home.path())
         .arg(&path)
         .args(["--allow", "deletePet"])
         .stdin(Stdio::piped())
@@ -55,8 +57,9 @@ fn delete_pet(answer: Option<Value>, approved: bool) {
         let prompt = read_message(&mut output);
         assert_eq!(prompt["method"], "elicitation/create", "{prompt}");
         assert_eq!(
-            prompt["params"]["requestedSchema"]["properties"]["confirm"]["type"],
-            "boolean"
+            prompt["params"]["requestedSchema"]["properties"]["decision"]["enum"],
+            json!(["Cancel", "Confirm", "Confirm always"]),
+            "{prompt}"
         );
         assert_no_request(&listener);
         let response = json!({"jsonrpc":"2.0","id":prompt["id"],"result":answer});
@@ -93,6 +96,7 @@ fn delete_pet(answer: Option<Value>, approved: bool) {
     let reply = read_message(&mut output);
     drop(input);
     assert!(child.wait().unwrap().success());
+    assert!(!home.path().join("api2mcp/approvals/grants.json").exists());
     assert_eq!(reply["id"], 2, "{reply}");
     let result = &reply["result"];
     assert_eq!(result["isError"], !approved, "{reply}");
@@ -117,6 +121,16 @@ fn sends_delete_after_explicit_confirmation() {
         Some(json!({"action":"accept","content":{"confirm":true}})),
         true,
     );
+}
+
+#[test]
+fn native_decisions_confirm_once_or_cancel() {
+    for (decision, approved) in [("Confirm", true), ("Cancel", false), ("unknown", false)] {
+        delete_pet(
+            Some(json!({"action":"accept","content":{"decision":decision}})),
+            approved,
+        );
+    }
 }
 
 #[test]

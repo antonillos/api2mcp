@@ -5,6 +5,11 @@ use std::process::ExitCode;
 
 #[derive(clap::Subcommand)]
 pub enum Command {
+    /// List or revoke saved REST approvals
+    Approvals {
+        #[command(subcommand)]
+        action: crate::approvals::Action,
+    },
     /// Register a catalog with an MCP client
     Agent {
         #[command(subcommand)]
@@ -73,6 +78,9 @@ pub enum Command {
 pub fn run(command: Command) -> Result<ExitCode, String> {
     let success = |()| ExitCode::SUCCESS;
     match command {
+        Command::Approvals { action } => crate::approvals::run(action)
+            .map(success)
+            .map_err(String::from),
         other @ (Command::Agent { .. } | Command::Serve(_)) => {
             run_agent(other).map_err(String::from)
         }

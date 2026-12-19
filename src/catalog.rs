@@ -394,7 +394,8 @@ impl Catalog {
             if rule.method != op.method.as_str() || rule.path != op.path {
                 return Err("Operation changed since import".into());
             }
-            op.confirm |= matches!(rule.confirmation, Confirmation::Required);
+            op.require_each_call = matches!(rule.confirmation, Confirmation::Required);
+            op.confirm |= op.require_each_call;
         }
         Ok(ops)
     }

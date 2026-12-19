@@ -61,6 +61,8 @@ The CLI `list` and `validate` commands read local files and do not call the REST
 
 Do not start `api2mcp serve` or request MCP protocol `tools/list` unless the user separately authorizes exposing the selected tools to the chosen client and API environment. Do not invoke an API tool without explicit authorization for that operation and destination. MCP confirmation governs individual API calls; it does not replace the user's authorization to configure or connect the server.
 
+When a tool returns a pending `confirmation`, display its message and ask the user to choose **Confirm** or **Cancel**. Include **Confirm always** only if `allowAlways` is true. Explain that this permits future calls with any arguments for this catalog, profile, listener, operation, method, base URL and route. Wait for the user's explicit choice. Call `confirmation.tool` with its token and `confirm: true` for one call or `confirm: false` for cancellation. Add `always: true` only for an explicit **Confirm always** choice together with `confirm: true`. Never infer permanent approval from a previous confirmation or setup permission. Use `api2mcp approvals list` to inspect saved approvals and `api2mcp approvals revoke APPROVAL_ID` to remove a specific approval at the user's request.
+
 ## Optional client registration
 
 Only after the catalog has been reviewed and the user explicitly approves the client configuration change, ask which client to register. `api2mcp agent install CLIENT --config ABSOLUTE_CATALOG_PATH --name NAME` uses the current `api2mcp` executable; it does not invoke or require the `opencode` executable. Do not block this command on an `opencode` binary check.

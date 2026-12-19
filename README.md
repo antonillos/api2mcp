@@ -197,11 +197,22 @@ JSON responses are decoded, plain text is a string and an empty response becomes
 {"ok":false,"status":null,"elapsed_ms":null,"error":"Request not confirmed"}
 ```
 
-GET runs immediately with the default policy (auto). Set confirmation to required to prompt for GET as well. POST, PUT, PATCH and DELETE require confirmation for each call. If the client supports MCP form elicitation, review the tool, method and destination path and confirm within 60 seconds. Declining or dismissing the form prevents the HTTP request.
+With the default policy (auto), GET runs immediately. POST, PUT, PATCH and DELETE prompt before sending. With MCP form elicitation, choose **Cancel**, **Confirm** (once) or **Confirm always** within 60 seconds. Declining or dismissing prevents the request. Set `confirmation: required` to require a fresh confirmation on every call, including GET, even if an approval was previously saved.
 
 Set `API2MCP_CONFIRMATION=structured` in the server process environment to use structured confirmation with clients that advertise forms but cannot display them, such as a tool bridge.
 
-When structured confirmation is selected or the client lacks form support, the tool returns a pending `confirmation` object in `structuredContent`. Show the user its `message`. After receiving the user's decision, call the tool named in `confirmation.tool` with its `token` and the user's boolean `confirm` answer. A token expires after 60 seconds and can be used once in the same MCP session. The prompt omits headers, query values and request bodies. Grant tool access only to trusted clients, as the client supplies the decision.
+When structured confirmation is selected or the client lacks form support, the tool returns a pending `confirmation` object in `structuredContent`. Show the user its `message`. Offer **Confirm**, **Cancel** and, only when `allowAlways` is true, **Confirm always**. Call the tool named in `confirmation.tool` with its `token` and the explicit decision. Pass `{"confirm":true}` for one call, `{"confirm":false}` to cancel or `{"confirm":true,"always":true}` for permanent approval. A token expires after 60 seconds and can be used once in the same MCP session. The prompt omits headers, query values and request bodies. Only grant tool access to trusted clients, as the client supplies the decision.
+
+### Saved approvals
+
+**Confirm always** permits this call and future calls with **any arguments**, including different path parameter values, bodies and query parameters. The scope includes the canonical catalog or definition path, profile, stdio or HTTP listener address, tool name, method, effective REST base URL (including its path) and route template. Clients sharing that scope share approvals, including after a credential change. Use separate catalogs or profiles to isolate audiences. A saved approval never enables a disabled tool.
+
+Approvals are stored separately from project files under `$XDG_CONFIG_HOME/api2mcp/approvals/grants.json` or `$HOME/.config/api2mcp/approvals/grants.json` if XDG_CONFIG_HOME is unset or relative. The file excludes credentials and request arguments. If a grant cannot be saved the call is blocked. Run these commands as the server user with the same configuration directory. Revocation applies to subsequent calls without a restart.
+
+```sh
+api2mcp approvals list
+api2mcp approvals revoke APPROVAL_ID
+```
 
 ## Remote MCP with OpenCode
 
