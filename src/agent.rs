@@ -55,14 +55,15 @@ pub fn run(action: Action) -> Result<(), &'static str> {
             print,
         } => (client, config, name, print, RegistrationMode::Install),
         Action::Update {
+            client: Client::Codex,
+            ..
+        } => return Err("Update is supported only for OpenCode"),
+        Action::Update {
             client,
             config,
             name,
         } => (client, config, name, false, RegistrationMode::Update),
     };
-    if mode == RegistrationMode::Update && matches!(client, Client::Codex) {
-        return Err("Update is supported only for OpenCode");
-    }
     let catalog = validate_catalog(&name, config)?;
     let executable = std::env::current_exe()
         .and_then(std::fs::canonicalize)

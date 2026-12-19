@@ -455,6 +455,39 @@ fn update_explicitly_rejects_codex() {
 }
 
 #[test]
+fn install_rejects_invalid_names_and_catalogs_without_writing_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = dir.path().join("catalog.yaml");
+    fs::write(&catalog, "name: example\n").unwrap();
+    let home = dir.path().join("codex");
+    let missing = dir.path().join("missing.yaml");
+    for (name, path, expected) in [
+        (
+            "bad name",
+            catalog.as_path(),
+            "Invalid MCP registration name",
+        ),
+        ("api2mcp", missing.as_path(), "Cannot resolve catalog"),
+        ("api2mcp", dir.path(), "Catalog must be a file"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_api2mcp"))
+            .args(["agent", "install", "codex", "--config"])
+            .arg(path)
+            .args(["--name", name])
+            .env("CODEX_HOME", &home)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!home.exists());
+    }
+}
+
+#[test]
 fn install_rejects_obsolete_update_flag() {
     let dir = tempfile::tempdir().unwrap();
     let output = install_opencode(dir.path(), &["--update"]);
