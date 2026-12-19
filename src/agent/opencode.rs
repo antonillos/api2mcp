@@ -1,18 +1,20 @@
 use std::{
     fs,
     io::Write,
+    ops::Range,
     path::{Path, PathBuf},
 };
 
 use jsonc_parser::{
     CollectOptions, ParseOptions,
-    ast::{Object, StringLit, Value},
+    ast::{Object, ObjectProp, StringLit, Value},
 };
 
 use super::RegistrationMode;
 
 const INVALID: &str = "Invalid OpenCode configuration";
 const CONFLICT: &str = "Conflicting OpenCode registration";
+const AMBIGUOUS: &str = "OpenCode registration exists in both global configuration files";
 const MISSING: &str = "OpenCode registration does not exist";
 const CHANGED: &str = "OpenCode configuration changed while registering";
 
@@ -28,6 +30,87 @@ pub(super) fn install(dir: &Path, name: &str, snippet: &str) -> Result<(), &'sta
 
 pub(super) fn update(dir: &Path, name: &str, snippet: &str) -> Result<(), &'static str> {
     register_before_publish(dir, name, snippet, RegistrationMode::Update, || {})
+}
+
+pub(super) fn remove(dir: &Path, name: &str) -> Result<(), &'static str> {
+    remove_before_publish(dir, name, || {})
+}
+
+fn remove_before_publish(
+    dir: &Path,
+    name: &str,
+    before_publish: impl FnOnce(),
+) -> Result<(), &'static str> {
+    let dir = resolve_existing_directory(dir)?;
+    let lock = lock_directory(&dir)?;
+    let (plain, commented) = read_global_configs(&dir)?;
+    let (path, original, removal) = select_removal(&plain, &commented, name)?;
+    let output = removal.apply(&original.0)?;
+    before_publish();
+    persist(&dir, path, Some(original), &output, || {
+        validate_lock(&dir, &lock)?;
+        plain.revalidate()?;
+        commented.revalidate()
+    })?;
+    println!("Removed {name} from {}", path.display());
+    Ok(())
+}
+
+fn read_global_configs(dir: &Path) -> Result<(ConfigSnapshot, ConfigSnapshot), &'static str> {
+    Ok((
+        ConfigSnapshot::read(dir.join("opencode.json"))?,
+        ConfigSnapshot::read(dir.join("opencode.jsonc"))?,
+    ))
+}
+
+fn resolve_existing_directory(dir: &Path) -> Result<PathBuf, &'static str> {
+    if metadata(dir)?.is_none() {
+        return Err(MISSING);
+    }
+    resolve_directory(dir)
+}
+
+type Snapshot = (String, fs::Permissions);
+
+struct ConfigSnapshot {
+    path: PathBuf,
+    original: Option<Snapshot>,
+}
+
+impl ConfigSnapshot {
+    fn read(path: PathBuf) -> Result<Self, &'static str> {
+        let original = snapshot(&path)?;
+        Ok(Self { path, original })
+    }
+
+    fn revalidate(&self) -> Result<(), &'static str> {
+        if snapshot(&self.path)? != self.original {
+            return Err(CHANGED);
+        }
+        Ok(())
+    }
+
+    fn locate(&self, name: &str, jsonc: bool) -> Result<Option<RemovalTarget<'_>>, &'static str> {
+        let Some(original) = &self.original else {
+            return Ok(None);
+        };
+        Ok(locate_registration(&original.0, name, jsonc)?
+            .map(|removal| (self.path.as_path(), original, removal)))
+    }
+}
+
+type RemovalTarget<'a> = (&'a Path, &'a Snapshot, Removal);
+
+fn select_removal<'a>(
+    plain: &'a ConfigSnapshot,
+    commented: &'a ConfigSnapshot,
+    name: &str,
+) -> Result<RemovalTarget<'a>, &'static str> {
+    match (plain.locate(name, false)?, commented.locate(name, true)?) {
+        (Some(_), Some(_)) => Err(AMBIGUOUS),
+        (None, None) => Err(MISSING),
+        (Some(target), None) | (None, Some(target)) => Ok(target),
+    }
 }
 
 fn register_before_publish(
@@ -47,7 +130,9 @@ fn register_before_publish(
     let output = registration_output(original.as_ref(), name, snippet, mode, jsonc)?;
     if let Some(output) = output {
         before_publish();
-        persist(&dir, &lock, &path, original.as_ref(), &output)?;
+        persist(&dir, &path, original.as_ref(), &output, || {
+            validate_publication(&dir, &lock, &path, original.as_ref())
+        })?;
     }
     println!("Registered {name} in {}", path.display());
     Ok(())
@@ -161,15 +246,15 @@ fn snapshot(path: &Path) -> Result<Option<(String, fs::Permissions)>, &'static s
 
 fn persist(
     dir: &Path,
-    lock: &fs::File,
     path: &Path,
     original: Option<&(String, fs::Permissions)>,
     output: &str,
+    revalidate: impl FnOnce() -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     const WRITE: &str = "Cannot write OpenCode configuration";
     validate_directory(dir)?;
     let temp = prepare_temp(dir, original, output)?;
-    validate_publication(dir, lock, path, original)?;
+    revalidate()?;
     if original.is_some() {
         temp.persist(path).map_err(|_| WRITE)?;
     } else {
@@ -213,6 +298,13 @@ fn property<'a, 'text>(
     object: &'a Object<'text>,
     name: &str,
 ) -> Result<Option<&'a Value<'text>>, &'static str> {
+    Ok(named_property(object, name)?.map(|prop| &prop.value))
+}
+
+fn named_property<'a, 'text>(
+    object: &'a Object<'text>,
+    name: &str,
+) -> Result<Option<&'a ObjectProp<'text>>, &'static str> {
     let mut matches = object
         .properties
         .iter()
@@ -221,7 +313,7 @@ fn property<'a, 'text>(
     if matches.next().is_some() {
         return Err("Duplicate OpenCode configuration key");
     }
-    Ok(first.map(|prop| &prop.value))
+    Ok(first)
 }
 
 fn object<'a, 'text>(value: &'a Value<'text>) -> Result<&'a Object<'text>, &'static str> {
@@ -251,6 +343,21 @@ fn merge(
     mode: RegistrationMode,
     jsonc: bool,
 ) -> Result<Option<String>, &'static str> {
+    let parsed = parse(text, jsonc)?;
+    let root = object(&parsed)?;
+    let Some(mcp) = property(root, "mcp")? else {
+        return insert_or_missing(
+            text,
+            root,
+            "mcp",
+            &serde_json::json!({"servers": {name: entry}}),
+            mode,
+        );
+    };
+    merge_mcp(text, object(mcp)?, name, entry, mode)
+}
+
+fn parse(text: &str, jsonc: bool) -> Result<Value<'_>, &'static str> {
     let options = ParseOptions {
         allow_comments: jsonc,
         allow_trailing_commas: jsonc,
@@ -263,19 +370,87 @@ fn merge(
         allow_non_finite_numbers: false,
         allow_extended_string_escapes: false,
     };
-    let parsed = jsonc_parser::parse_to_ast(text, &CollectOptions::default(), &options)
-        .map_err(|_| INVALID)?;
-    let root = object(parsed.value.as_ref().ok_or(INVALID)?)?;
-    let Some(mcp) = property(root, "mcp")? else {
-        return insert_or_missing(
-            text,
-            root,
-            "mcp",
-            &serde_json::json!({"servers": {name: entry}}),
-            mode,
-        );
+    jsonc_parser::parse_to_ast(text, &CollectOptions::default(), &options)
+        .map_err(|_| INVALID)?
+        .value
+        .ok_or(INVALID)
+}
+
+struct Removal {
+    entry: Range<usize>,
+    comma: Option<usize>,
+    ownership: Result<(), &'static str>,
+}
+
+impl Removal {
+    fn apply(self, text: &str) -> Result<String, &'static str> {
+        self.ownership?;
+        let mut output = text.to_owned();
+        let start = self.entry.start;
+        if let Some(comma) = self.comma.filter(|comma| *comma >= start) {
+            output.remove(comma);
+        }
+        output.replace_range(self.entry, "");
+        if let Some(comma) = self.comma.filter(|comma| *comma < start) {
+            output.remove(comma);
+        }
+        Ok(output)
+    }
+}
+
+fn locate_registration(
+    text: &str,
+    name: &str,
+    jsonc: bool,
+) -> Result<Option<Removal>, &'static str> {
+    let root = parse(text, jsonc)?;
+    let Some(mcp) = property(object(&root)?, "mcp")? else {
+        return Ok(None);
     };
-    merge_mcp(text, object(mcp)?, name, entry, mode)
+    let Some(servers) = property(object(mcp)?, "servers")? else {
+        return Ok(None);
+    };
+    let servers = object(servers)?;
+    let Some(entry) = named_property(servers, name)? else {
+        return Ok(None);
+    };
+    let ownership = object(&entry.value)
+        .map_err(|_| CONFLICT)
+        .and_then(command_paths)
+        .and_then(|[exe, _]| is_api2mcp(&exe.value).then_some(()).ok_or(CONFLICT));
+    Ok(Some(Removal {
+        entry: entry.range.start..entry.range.end,
+        comma: separator_for_entry(text, servers, entry),
+        ownership,
+    }))
+}
+
+fn separator_for_entry(text: &str, servers: &Object<'_>, entry: &ObjectProp<'_>) -> Option<usize> {
+    let index = servers
+        .properties
+        .partition_point(|prop| prop.range.start < entry.range.start);
+    let end = servers
+        .properties
+        .get(index + 1)
+        .map_or(servers.range.end - 1, |prop| prop.range.start);
+    separator(text, entry.range.end..end).or_else(|| {
+        let previous = servers.properties.get(index.checked_sub(1)?)?;
+        separator(text, previous.range.end..entry.range.start)
+    })
+}
+
+fn separator(text: &str, range: Range<usize>) -> Option<usize> {
+    let mut gap = &text[range.clone()];
+    loop {
+        gap = gap.trim_start();
+        if let Some(comment) = gap.strip_prefix("//") {
+            gap = comment.split_once(['\r', '\n'])?.1;
+        } else if let Some(comment) = gap.strip_prefix("/*") {
+            gap = comment.split_once("*/")?.1;
+        } else {
+            return gap.starts_with(',').then(|| range.end - gap.len());
+        }
+    }
 }
 
 fn merge_mcp(

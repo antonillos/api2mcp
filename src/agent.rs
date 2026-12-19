@@ -32,6 +32,14 @@ pub enum Action {
         #[arg(long, default_value = "api2mcp")]
         name: String,
     },
+    /// Remove an existing local api2mcp OpenCode registration
+    Remove {
+        #[arg(value_enum)]
+        client: Client,
+        /// MCP registration name
+        #[arg(long)]
+        name: String,
+    },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -47,29 +55,57 @@ enum RegistrationMode {
 }
 
 pub fn run(action: Action) -> Result<(), &'static str> {
-    let (client, config, name, print, mode) = match action {
+    match action {
         Action::Install {
             client,
             config,
             name,
             print,
-        } => (client, config, name, print, RegistrationMode::Install),
+        } => register(client, config, &name, print, RegistrationMode::Install),
         Action::Update {
             client: Client::Codex,
             ..
-        } => return Err("Update is supported only for OpenCode"),
+        } => Err("Update is supported only for OpenCode"),
         Action::Update {
-            client,
+            client: Client::Opencode,
             config,
             name,
-        } => (client, config, name, false, RegistrationMode::Update),
-    };
-    let catalog = validate_catalog(&name, config)?;
+        } => register(
+            Client::Opencode,
+            config,
+            &name,
+            false,
+            RegistrationMode::Update,
+        ),
+        Action::Remove {
+            client: Client::Codex,
+            ..
+        } => Err("Remove is supported only for OpenCode"),
+        Action::Remove {
+            client: Client::Opencode,
+            name,
+        } => remove_opencode(&name),
+    }
+}
+
+fn remove_opencode(name: &str) -> Result<(), &'static str> {
+    validate_name(name)?;
+    opencode::remove(&config_path(Client::Opencode)?, name)
+}
+
+fn register(
+    client: Client,
+    config: PathBuf,
+    name: &str,
+    print: bool,
+    mode: RegistrationMode,
+) -> Result<(), &'static str> {
+    let catalog = validate_catalog(name, config)?;
     let executable = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|_| "Cannot resolve executable")?;
-    let snippet = registration(client, &name, &executable, &catalog)?;
-    publish_registration(client, &name, &snippet, print, mode)
+    let snippet = registration(client, name, &executable, &catalog)?;
+    publish_registration(client, name, &snippet, print, mode)
 }
 
 fn publish_registration(
@@ -109,7 +145,7 @@ fn install_config(path: &Path, name: &str, snippet: &str) -> Result<(), &'static
     }
 }
 
-fn validate_catalog(name: &str, config: PathBuf) -> Result<PathBuf, &'static str> {
+fn validate_name(name: &str) -> Result<(), &'static str> {
     if name.is_empty()
         || !name
             .bytes()
@@ -117,6 +153,11 @@ fn validate_catalog(name: &str, config: PathBuf) -> Result<PathBuf, &'static str
     {
         return Err("Invalid MCP registration name");
     }
+    Ok(())
+}
+
+fn validate_catalog(name: &str, config: PathBuf) -> Result<PathBuf, &'static str> {
+    validate_name(name)?;
     let catalog = config
         .canonicalize()
         .map_err(|_| "Cannot resolve catalog")?;

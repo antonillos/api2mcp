@@ -493,3 +493,108 @@ fn install_rejects_obsolete_update_flag() {
     let output = install_opencode(dir.path(), &["--update"]);
     assert!(!output.status.success());
 }
+
+fn remove_opencode(root: &std::path::Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_api2mcp"))
+        .args(["agent", "remove", "opencode", "--name", "target"])
+        .env("HOME", root)
+        .env("XDG_CONFIG_HOME", root)
+        .output()
+        .unwrap()
+}
+
+const LOCAL_TARGET: &str =
+    r#""target":{"type":"local","command":["/old/api2mcp","serve","--config","missing.yaml"]}"#;
+
+#[test]
+fn remove_opencode_finds_unique_entry_when_both_global_files_exist() {
+    let temp = tempfile::tempdir().unwrap();
+    let client = temp.path().join("opencode");
+    fs::create_dir(&client).unwrap();
+    let plain = client.join("opencode.json");
+    let commented = client.join("opencode.jsonc");
+    fs::write(
+        &plain,
+        format!(r#"{{"mcp":{{"servers":{{{LOCAL_TARGET},"other":false}}}}}}"#),
+    )
+    .unwrap();
+    let sibling = "{ /* keep */ \"model\":\"provider/model\", }";
+    fs::write(&commented, sibling).unwrap();
+
+    let result = remove_opencode(temp.path());
+    assert!(result.status.success(), "{:?}", result);
+    assert_eq!(
+        fs::read_to_string(plain).unwrap(),
+        r#"{"mcp":{"servers":{"other":false}}}"#
+    );
+    assert_eq!(fs::read_to_string(commented).unwrap(), sibling);
+}
+
+#[test]
+fn remove_opencode_preserves_jsonc_comments_and_valid_separators() {
+    let temp = tempfile::tempdir().unwrap();
+    let client = temp.path().join("opencode");
+    fs::create_dir(&client).unwrap();
+    let commented = client.join("opencode.jsonc");
+    for (before, after) in [
+        ("", " /* comma, in comment */ ,"),
+        (
+            "\"other\":false /* keep, before */ , /* keep, after */ ",
+            "",
+        ),
+        ("\"other\":false, ", " // keep, after\n,"),
+    ] {
+        let input = format!("{{\"mcp\":{{\"servers\":{{{before}{LOCAL_TARGET}{after}}}}}}}");
+        let expected = match (before, after) {
+            ("", _) => "{\"mcp\":{\"servers\":{ /* comma, in comment */ }}}",
+            (_, "") => {
+                "{\"mcp\":{\"servers\":{\"other\":false /* keep, before */  /* keep, after */ }}}"
+            }
+            _ => "{\"mcp\":{\"servers\":{\"other\":false,  // keep, after\n}}}",
+        };
+        fs::write(&commented, input).unwrap();
+        let result = remove_opencode(temp.path());
+        assert!(result.status.success(), "{:?}", result);
+        assert_eq!(fs::read_to_string(&commented).unwrap(), expected);
+    }
+}
+
+#[test]
+fn remove_opencode_leaves_missing_config_directory_absent() {
+    let temp = tempfile::tempdir().unwrap();
+    let result = remove_opencode(temp.path());
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("does not exist"));
+    assert!(!temp.path().join("opencode").exists());
+}
+
+#[test]
+fn remove_opencode_refuses_missing_ambiguous_and_foreign_entries() {
+    let temp = tempfile::tempdir().unwrap();
+    let client = temp.path().join("opencode");
+    fs::create_dir(&client).unwrap();
+    let plain = client.join("opencode.json");
+    let commented = client.join("opencode.jsonc");
+    let local = format!(r#"{{"mcp":{{"servers":{{{LOCAL_TARGET}}}}}}}"#);
+    let sibling = "{ /* keep */ }";
+    let foreign = r#"{"mcp":{"servers":{"target":{"type":"local","command":["other","serve","--config","missing.yaml"]}}}}"#;
+    for (input, other, expected) in [
+        ("{}", sibling, "does not exist"),
+        (r#"{"mcp":{}}"#, sibling, "does not exist"),
+        (r#"{"mcp":{"servers":{}}}"#, sibling, "does not exist"),
+        (
+            local.as_str(),
+            local.as_str(),
+            "both global configuration files",
+        ),
+        (foreign, sibling, "Conflicting OpenCode registration"),
+    ] {
+        fs::write(&plain, input).unwrap();
+        fs::write(&commented, other).unwrap();
+        let result = remove_opencode(temp.path());
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(expected));
+        assert_eq!(fs::read_to_string(&plain).unwrap(), input);
+        assert_eq!(fs::read_to_string(&commented).unwrap(), other);
+    }
+}
