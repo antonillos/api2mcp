@@ -6,6 +6,7 @@ mod config;
 mod credential_tests;
 mod import;
 mod protocol;
+mod storage;
 
 use clap::Parser;
 use reqwest::{Client, Url, redirect};

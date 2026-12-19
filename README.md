@@ -44,16 +44,32 @@ After creating the configuration or merging a printed registration, restart the 
 Build with `cargo build`. Run these commands from the repository root.
 
 ```sh
-target/debug/api2mcp import examples/collection.json --name monitoring
-target/debug/api2mcp list --config monitoring.yaml
-target/debug/api2mcp configure --config monitoring.yaml --allow health
-target/debug/api2mcp validate --config monitoring.yaml
-target/debug/api2mcp serve --config monitoring.yaml
+catalog="$PWD/.api2mcp/catalogs/monitoring.yaml"
+target/debug/api2mcp import examples/collection.json --name monitoring \
+  --scope project --project-root "$PWD"
+target/debug/api2mcp list --config "$catalog"
+target/debug/api2mcp configure --config "$catalog" --allow health
+target/debug/api2mcp validate --config "$catalog"
+target/debug/api2mcp serve --config "$catalog"
 ```
 
-Import creates a new file and refuses to overwrite an existing one. Use `--output PATH` for another location and `--base-url URL` to override the REST destination. The catalog records the absolute definition path. You can edit it to be relative to the catalog. Review the paths before sharing it.
+Import creates a new file and refuses to overwrite an existing one. Use `--base-url URL` to override the REST destination. The catalog records a path to the definition, which may be relative to the catalog when the definition is in its subtree. Review the paths before sharing it.
 
-Supported operations start disabled. Repeat `--allow ID` during import or configuration for automation. Run `configure --config monitoring.yaml` without flags for a numbered interactive selection. Enter a comma-separated list to replace the entire selection, or press Enter to cancel. Use `--none` to disable everything. Configuration rewrites the catalog and discards YAML comments. Restart the server after edits.
+Supported operations start disabled. Repeat `--allow ID` during import or configuration for automation. Run `configure --config "$catalog"` without selection flags for a numbered interactive selection. Enter a comma-separated list to replace the entire selection, or press Enter to cancel. Use `--none` to disable everything. Configuration rewrites the catalog and discards YAML comments. Restart the server after edits.
+
+### Choose managed storage
+
+When using an AI agent, ask it to follow the [api2mcp setup skill](skills/api2mcp-setup/SKILL.md) before importing. It asks whether to use the project or your user account and shows the full destination path before writing.
+
+```sh
+api2mcp import /absolute/path/to/definition.json --name monitoring \
+  --scope project --project-root /absolute/path/to/project
+api2mcp import /absolute/path/to/definition.json --name monitoring --scope global
+```
+
+Choose one command. Project storage creates the catalog at `<project>/.api2mcp/catalogs/monitoring.yaml`. Global storage creates it at `$HOME/.api2mcp/catalogs/monitoring.yaml`. Pass the catalog's absolute path to `list`, `configure`, `validate`, `update`, `serve`, or `agent install`. Existing catalogs continue to work. For a custom location, use `--output PATH` instead of `--scope`. Omitting both retains the original behavior and creates `NAME.yaml` in the current directory.
+
+The catalog refers to the source definition. You can point it at the original or import a reviewed copy under `.api2mcp/definitions/NAME/`. Keep any relative references intact. Catalogs contain selection, profiles, confirmation rules, and connection settings. Keep credential values in environment variables or the macOS Keychain. Keep private definitions and catalogs out of Git in every project where you use project storage.
 
 ### REST destination and access profiles
 
@@ -86,9 +102,10 @@ When profiles exist, pass `--profile reader` to both `validate` and `serve`. Eac
 After changing the definition referenced by `spec`, preview the changes, apply them and check the effective selection.
 
 ```sh
-target/debug/api2mcp update --config monitoring.yaml --dry-run
-target/debug/api2mcp update --config monitoring.yaml
-target/debug/api2mcp validate --config monitoring.yaml
+catalog="$PWD/.api2mcp/catalogs/monitoring.yaml"
+target/debug/api2mcp update --config "$catalog" --dry-run
+target/debug/api2mcp update --config "$catalog"
+target/debug/api2mcp validate --config "$catalog"
 ```
 
 Update reads the local definition without resolving credentials or contacting the REST API. It keeps the catalog name, spec path and connection settings. Review the destination separately if a service moves. The comparison uses the operation ID, HTTP method and path. Parameter and body schemas are read from the definition at startup.
@@ -207,12 +224,7 @@ When importing, `--allow topics` first matches the exact tool ID. If it is absen
 
 Import prints the number of discovered, imported and skipped requests. Exit code 0 indicates a complete import. Exit code 3 means the catalog was written with some requests skipped, even without `--allow`. A fatal error such as no supported operations or an unknown selection returns 1 and leaves the destination untouched.
 
-Keep private exports and generated catalogs under `tests/collections/`. Git ignores this directory. To check a local collection without sending HTTP requests, run the following commands.
-
-```sh
-api2mcp import tests/collections/example.json --name local --output tests/collections/local.yaml
-api2mcp list --config tests/collections/local.yaml
-```
+For a private collection, follow the [testing runbook](TESTING_RUNBOOK.md) to choose `.api2mcp` storage and inspect the resulting catalog before sending HTTP requests.
 
 ## REST API bearer credentials
 

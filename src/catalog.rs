@@ -78,7 +78,7 @@ enum Confirmation {
     Required,
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()
@@ -95,6 +95,16 @@ fn read_definition(file: &Path) -> Result<(PathBuf, Value)> {
 }
 
 impl Catalog {
+    pub fn use_relative_managed_definition(&mut self, config: &Path) {
+        let root = config
+            .parent()
+            .and_then(Path::parent)
+            .expect("managed storage directory");
+        if let Ok(relative) = self.spec.strip_prefix(root.join("definitions")) {
+            self.spec = Path::new("..").join("definitions").join(relative);
+        }
+    }
+
     pub fn discover(file: &Path, name: String, base_url: Option<String>) -> Result<(Self, usize)> {
         Self::scan(file, name, base_url, &BTreeSet::new())
     }

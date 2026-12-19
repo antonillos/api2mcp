@@ -1,4 +1,4 @@
-use crate::{Args, catalog::Catalog, config};
+use crate::{Args, catalog::Catalog, config, storage};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -17,9 +17,8 @@ pub enum Command {
         /// API name and default catalog filename stem
         #[arg(long)]
         name: String,
-        /// New catalog file (defaults to NAME.yaml)
-        #[arg(long)]
-        output: Option<PathBuf>,
+        #[command(flatten)]
+        destination: storage::Destination,
         /// Override the REST API base URL
         #[arg(long)]
         base_url: Option<String>,
@@ -69,10 +68,10 @@ pub fn run(command: Command) -> Result<ExitCode, &'static str> {
         Command::Import {
             file,
             name,
-            output,
+            destination,
             base_url,
             allow,
-        } => import(&file, name, output, base_url, &allow),
+        } => import(&file, name, destination, base_url, &allow),
         Command::Update { config, dry_run } => update(&config, dry_run).map(success),
         Command::List { config } => list_catalog(&config).map(success),
         Command::Configure {
@@ -94,11 +93,12 @@ fn run_agent(command: Command) -> Result<ExitCode, &'static str> {
 fn import(
     file: &Path,
     name: String,
-    output: Option<PathBuf>,
+    destination: storage::Destination,
     base_url: Option<String>,
     allow: &[String],
 ) -> Result<ExitCode, &'static str> {
-    let path = output.unwrap_or_else(|| PathBuf::from(format!("{name}.yaml")));
+    let managed = destination.is_managed();
+    let path = destination.path(&name)?;
     let (mut catalog, skipped) = Catalog::discover(file, name, base_url)?;
     let count = catalog.tools.len();
     println!("Imported {count} of {}, {skipped} skipped", count + skipped);
@@ -106,8 +106,16 @@ fn import(
         return Err("No supported operations found");
     }
     catalog.select_import(allow)?;
-    save_selection(&path, &catalog, true)?;
+    save_import(&path, &mut catalog, managed)?;
     Ok(ExitCode::from(if skipped == 0 { 0 } else { 3 }))
+}
+
+fn save_import(path: &Path, catalog: &mut Catalog, managed: bool) -> Result<(), &'static str> {
+    if managed {
+        storage::prepare(path)?;
+        catalog.use_relative_managed_definition(path);
+    }
+    save_selection(path, catalog, true)
 }
 
 fn update(config: &Path, dry_run: bool) -> Result<(), &'static str> {
