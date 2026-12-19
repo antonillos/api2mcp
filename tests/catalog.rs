@@ -187,6 +187,251 @@ fn validate_resolves_references_and_rejects_route_changes() {
 }
 
 #[test]
+fn token_reference_is_secret_free_and_preserves_selection() {
+    let catalog = Catalog::import("examples/pets.yaml");
+    catalog.run("configure", &["--allow", "getPet"]);
+    let mut doc = catalog.read();
+    doc["connection"]["url"] = json!("https://pets.example");
+    fs::write(&catalog.0, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+    let output = catalog
+        .command("configure")
+        .args(["--token-env", "P2_TOKEN"])
+        .env("P2_TOKEN", "test-secret-p2")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("available"));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("test-secret-p2"));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("test-secret-p2"));
+    let doc = catalog.read();
+    assert_eq!(
+        doc["connection"]["headers"]["Authorization"],
+        "Bearer {env:P2_TOKEN}"
+    );
+    assert_eq!(doc["tools"]["getPet"]["enabled"], true);
+    assert!(
+        !fs::read_to_string(&catalog.0)
+            .unwrap()
+            .contains("test-secret-p2")
+    );
+    assert!(
+        catalog
+            .command("validate")
+            .env("P2_TOKEN", "test-secret-p2")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let invalid = catalog
+        .command("validate")
+        .env("P2_TOKEN", "bad token")
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    assert!(!String::from_utf8_lossy(&invalid.stderr).contains("bad token"));
+    let absent = catalog
+        .command("configure")
+        .args(["--token-env", "P2_ABSENT"])
+        .env_remove("P2_ABSENT")
+        .output()
+        .unwrap();
+    assert!(absent.status.success());
+    assert!(String::from_utf8_lossy(&absent.stdout).contains("unavailable"));
+    let before = fs::read(&catalog.0).unwrap();
+    assert!(
+        !catalog
+            .command("configure")
+            .args(["--token-env", "BAD-NAME"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(before, fs::read(&catalog.0).unwrap());
+    assert!(
+        !catalog
+            .command("validate")
+            .env_remove("P2_ABSENT")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn incompatible_auth_requires_explicit_replacement() {
+    let catalog = Catalog::import("examples/pets.yaml");
+    catalog.run("configure", &["--allow", "getPet"]);
+    for auth in [
+        json!({"url":"https://pets.example", "keychain":"svc", "account":"acct"}),
+        json!({"url":"https://pets.example", "oauth":true}),
+        json!({"url":"https://pets.example", "headers":{"X-Api-Key":"old"}}),
+    ] {
+        let mut doc = catalog.read();
+        doc["connection"] = auth;
+        fs::write(&catalog.0, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+        let before = fs::read(&catalog.0).unwrap();
+        let failed = catalog
+            .command("configure")
+            .args(["--token-env", "P2_TOKEN"])
+            .output()
+            .unwrap();
+        assert!(!failed.status.success());
+        assert_eq!(before, fs::read(&catalog.0).unwrap());
+        assert!(
+            catalog
+                .command("configure")
+                .args(["--token-env", "P2_TOKEN", "--replace-auth"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let doc = catalog.read();
+        assert_eq!(
+            doc["connection"]["headers"]["Authorization"],
+            "Bearer {env:P2_TOKEN}"
+        );
+        assert!(doc["connection"].get("keychain").is_none());
+        assert!(doc["connection"].get("account").is_none());
+        assert_eq!(doc["connection"]["oauth"], false);
+        assert_eq!(doc["tools"]["getPet"]["enabled"], true);
+    }
+}
+
+#[test]
+fn token_import_and_validation_do_not_contact_server() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let catalog = Catalog::import("examples/pets.yaml");
+    fs::remove_file(&catalog.0).unwrap();
+    let output = catalog
+        .import_command("examples/pets.yaml")
+        .args([
+            "--base-url",
+            &format!("https://{}", listener.local_addr().unwrap()),
+            "--allow",
+            "getPet",
+            "--token-env",
+            "P2_TOKEN",
+        ])
+        .env("P2_TOKEN", "test-secret-p2")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("test-secret-p2"));
+    assert!(
+        !fs::read_to_string(&catalog.0)
+            .unwrap()
+            .contains("test-secret-p2")
+    );
+    assert!(
+        catalog
+            .command("validate")
+            .env("P2_TOKEN", "test-secret-p2")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn token_import_requires_https_override_for_multiple_origins() {
+    let catalog = Catalog::import("examples/pets.yaml");
+    let spec = catalog.0.parent().unwrap().join("multiple.yaml");
+    fs::write(
+        &spec,
+        r#"openapi: 3.0.2
+info: {title: Multiple, version: "1"}
+paths:
+  /one:
+    get:
+      operationId: one
+      servers: [{url: 'https://one.example'}]
+      responses: {'200': {description: OK}}
+  /two:
+    get:
+      operationId: two
+      servers: [{url: 'https://two.example'}]
+      responses: {'200': {description: OK}}
+"#,
+    )
+    .unwrap();
+    let spec = spec.to_str().unwrap();
+    fs::remove_file(&catalog.0).unwrap();
+    let failure = catalog
+        .import_command(spec)
+        .args(["--allow", "one", "--token-env", "P2_TOKEN"])
+        .output()
+        .unwrap();
+    assert!(!failure.status.success());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("--base-url"));
+    assert!(!catalog.0.exists());
+    let success = catalog
+        .import_command(spec)
+        .args([
+            "--allow",
+            "one",
+            "--allow",
+            "two",
+            "--token-env",
+            "P2_TOKEN",
+            "--base-url",
+            "https://shared.example/v1",
+        ])
+        .env("P2_TOKEN", "test-secret")
+        .output()
+        .unwrap();
+    assert!(success.status.success(), "{success:?}");
+    assert_eq!(
+        catalog.read()["connection"]["url"],
+        "https://shared.example/v1"
+    );
+    let validation = catalog
+        .command("validate")
+        .env("P2_TOKEN", "test-secret")
+        .output()
+        .unwrap();
+    assert!(validation.status.success(), "{validation:?}");
+    assert!(String::from_utf8_lossy(&validation.stdout).contains("2 tools"));
+}
+
+#[test]
+fn token_configuration_rejects_missing_or_unsafe_base_without_writing() {
+    let catalog = Catalog::import("examples/pets.yaml");
+    catalog.run("configure", &["--allow", "getPet"]);
+    for url in [
+        Value::Null,
+        json!("http://pets.example"),
+        json!("not-a-url"),
+        json!("https://user:pass@pets.example"),
+        json!("https://pets.example/?key=value"),
+        json!("https://pets.example/#fragment"),
+        json!("https://pets.example/{version}"),
+    ] {
+        let mut doc = catalog.read();
+        doc["connection"]["url"] = url;
+        fs::write(&catalog.0, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+        let before = fs::read(&catalog.0).unwrap();
+        let output = catalog
+            .command("configure")
+            .args(["--token-env", "P2_TOKEN"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("connection.url"));
+        assert_eq!(before, fs::read(&catalog.0).unwrap());
+    }
+}
+
+#[test]
 fn discovers_openapi_operations_and_keeps_path_parameters() {
     let catalog = Catalog::import("examples/pets.yaml");
     let list = catalog.run("list", &[]);

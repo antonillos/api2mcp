@@ -1,9 +1,15 @@
+mod definition;
+#[cfg(test)]
+mod openapi_tests;
 mod postman;
 mod postman_request;
 mod postman_url;
+mod reference;
 use crate::config::ApiSpec;
+pub(crate) use definition::parse_definition;
 use reqwest::{Method, Url};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 pub struct Operation {
     pub name: String,
@@ -96,7 +102,12 @@ impl Selection<'_> {
         self.allowed.as_ref().is_none_or(|ids| ids.contains(name))
     }
 
-    fn add(&mut self, name: &str, parse: impl FnOnce() -> Result<Operation>) -> Result<()> {
+    fn add(
+        &mut self,
+        name: &str,
+        diagnostic_id: Option<&str>,
+        parse: impl FnOnce() -> Result<Operation>,
+    ) -> Result<()> {
         if !self.seen.insert(name.to_owned()) {
             return Err("Unknown or ambiguous operation");
         }
@@ -104,7 +115,10 @@ impl Selection<'_> {
             Ok(op) => self.operations.push(op),
             Err(reason) if self.allowed.is_none() && !self.existing.contains(name) => {
                 self.skipped += 1;
-                eprintln!("Skipped operation {name:?}: {reason}")
+                match diagnostic_id {
+                    Some(id) => eprintln!("Skipped operation {id:?}: {reason}"),
+                    None => eprintln!("Skipped operation: {reason}"),
+                }
             }
             Err(reason) => return Err(reason),
         }
@@ -113,70 +127,184 @@ impl Selection<'_> {
 }
 
 fn openapi(doc: &Value, args: &ApiSpec, tools: &mut Selection) -> Result<()> {
-    for (path, item) in doc["paths"].as_object().ok_or("Missing paths")? {
-        for (method, spec) in item.as_object().ok_or("Invalid path")? {
-            let Some(name) = spec["operationId"].as_str() else {
-                continue;
-            };
-            if !tools.includes(name) {
-                continue;
-            }
-            tools.add(name, || {
-                let base = args
-                    .base_url
-                    .as_deref()
-                    .or_else(|| {
-                        [spec, item, doc]
-                            .iter()
-                            .find_map(|s| s["servers"][0]["url"].as_str())
-                    })
-                    .ok_or("Missing server URL")?;
-                if base.contains('{') || !path.starts_with('/') || path.contains(['?', '#', '%']) {
-                    return Err("Unsupported URL template");
-                }
-                let mut op = operation(name, method, base, path)?;
-                for part in path.split('/') {
-                    if part.contains(['{', '}']) {
-                        let key = part
-                            .strip_prefix('{')
-                            .and_then(|s| s.strip_suffix('}'))
-                            .ok_or("Invalid path template")?;
-                        if key.contains(['{', '}']) || key == "body" {
-                            return Err("Invalid path parameter");
-                        }
-                        op.parameter(key, json!({"type":"string"}), true)?;
-                    }
-                }
-                for source in [item, spec] {
-                    if let Some(params) = source.get("parameters") {
-                        for param in params.as_array().ok_or("Invalid parameters")? {
-                            let key = param["name"].as_str().ok_or("Expected inline parameter")?;
-                            match param["in"].as_str() {
-                                Some("path") if !op.schema["properties"][key].is_null() => (),
-                                Some("query") if key != "body" => {
-                                    op.parameter(
-                                        key,
-                                        json!({"type":"string"}),
-                                        param["required"] == true,
-                                    )?;
-                                    op.query.push(key.into());
-                                }
-                                _ => return Err("Unsupported parameter"),
-                            }
-                        }
-                    }
-                }
-                if let Some(body) = spec.get("requestBody") {
-                    if body["content"].get("application/json").is_none() {
-                        return Err("Expected JSON body");
-                    }
-                    op.parameter("body", json!({}), body["required"] == true)?;
-                }
-                Ok(op)
+    for (path, item) in doc["paths"]
+        .as_object()
+        .ok_or("Invalid OpenAPI paths: expected an object")?
+    {
+        // An unresolved Path Item cannot be classified by operation ID.
+        openapi_path(doc, args, tools, path, reference::resolve(doc, item)?)?;
+    }
+    Ok(())
+}
+
+fn openapi_path(
+    doc: &Value,
+    args: &ApiSpec,
+    tools: &mut Selection,
+    path: &str,
+    item: &Value,
+) -> Result<()> {
+    for (method, spec) in item
+        .as_object()
+        .ok_or("Invalid OpenAPI Path Item: expected an object")?
+    {
+        if let Some(name) = selected_operation_id(tools, method, spec)? {
+            tools.add(name, None, || {
+                openapi_operation(doc, args, path, item, method, spec, name)
             })?;
         }
     }
     Ok(())
+}
+
+fn openapi_operation(
+    doc: &Value,
+    args: &ApiSpec,
+    path: &str,
+    item: &Value,
+    method: &str,
+    spec: &Value,
+    name: &str,
+) -> Result<Operation> {
+    let base = openapi_base(args, [spec, item, doc], path)?;
+    let mut op = operation(name, method, base, path)?;
+    openapi_path_parameters(&mut op, path)?;
+    apply_openapi_parameters(doc, &mut op, item, spec)?;
+    openapi_body(doc, &mut op, spec)?;
+    Ok(op)
+}
+
+fn apply_openapi_parameters(
+    doc: &Value,
+    op: &mut Operation,
+    item: &Value,
+    spec: &Value,
+) -> Result<()> {
+    let mut parameters = openapi_parameters(doc, item)?;
+    parameters.extend(openapi_parameters(doc, spec)?);
+    for ((name, location), param) in parameters {
+        openapi_parameter(op, name, location, param)?;
+    }
+    Ok(())
+}
+
+fn openapi_base<'a>(args: &'a ApiSpec, sources: [&'a Value; 3], path: &str) -> Result<&'a str> {
+    let base = args
+        .base_url
+        .as_deref()
+        .or_else(|| {
+            sources
+                .into_iter()
+                .find_map(|s| s["servers"][0]["url"].as_str())
+        })
+        .ok_or("Missing OpenAPI servers URL")?;
+    if base.contains('{') || !path.starts_with('/') || path.contains(['?', '#', '%']) {
+        return Err("Unsupported OpenAPI URL template");
+    }
+    Ok(base)
+}
+
+fn openapi_path_parameters(op: &mut Operation, path: &str) -> Result<()> {
+    for part in path.split('/').filter(|part| part.contains(['{', '}'])) {
+        let key = part
+            .strip_prefix('{')
+            .and_then(|s| s.strip_suffix('}'))
+            .ok_or("Invalid path template")?;
+        if key.contains(['{', '}']) || key == "body" {
+            return Err("Invalid path parameter");
+        }
+        op.parameter(key, json!({"type":"string"}), true)?;
+    }
+    Ok(())
+}
+
+type Parameters<'a> = BTreeMap<(&'a str, &'a str), &'a Value>;
+
+fn openapi_parameters<'a>(doc: &'a Value, source: &'a Value) -> Result<Parameters<'a>> {
+    let mut parameters = BTreeMap::new();
+    let Some(params) = source.get("parameters") else {
+        return Ok(parameters);
+    };
+    for param in params
+        .as_array()
+        .ok_or("Invalid OpenAPI parameters: expected an array")?
+    {
+        let param = reference::resolve(doc, param)?;
+        if parameters.insert(parameter_key(param)?, param).is_some() {
+            return Err("Duplicate OpenAPI parameter in the same list");
+        }
+    }
+    Ok(parameters)
+}
+
+fn parameter_key(param: &Value) -> Result<(&str, &str)> {
+    let name = param["name"]
+        .as_str()
+        .ok_or("Invalid OpenAPI Parameter.name: expected a string")?;
+    let location = param["in"]
+        .as_str()
+        .ok_or("Invalid OpenAPI Parameter.in: expected a string")?;
+    Ok((name, location))
+}
+
+fn openapi_parameter(op: &mut Operation, key: &str, location: &str, param: &Value) -> Result<()> {
+    match location {
+        "path" if !op.schema["properties"][key].is_null() => (),
+        "query" if key != "body" => {
+            op.parameter(key, json!({"type":"string"}), param["required"] == true)?;
+            op.query.push(key.into());
+        }
+        _ => return Err("Unsupported OpenAPI Parameter.in or parameter name"),
+    }
+    Ok(())
+}
+
+fn openapi_body(doc: &Value, op: &mut Operation, spec: &Value) -> Result<()> {
+    let Some(body) = spec.get("requestBody") else {
+        return Ok(());
+    };
+    let body = reference::resolve(doc, body)?;
+    let content = body["content"]
+        .as_object()
+        .ok_or("Invalid OpenAPI requestBody.content: expected an object")?;
+    let media_type = content
+        .get("application/json")
+        .ok_or("Unsupported OpenAPI requestBody.content: expected application/json")?;
+    if !media_type.is_object() {
+        return Err("Invalid OpenAPI application/json Media Type: expected an object");
+    }
+    op.parameter("body", json!({}), body["required"] == true)
+}
+
+fn selected_operation_id<'a>(
+    tools: &Selection<'_>,
+    method: &str,
+    spec: &'a Value,
+) -> Result<Option<&'a str>> {
+    match operation_id(method, spec) {
+        Ok(id) => Ok(id.filter(|name| tools.includes(name))),
+        // These errors identify entries with no usable operation ID to select.
+        Err(_) if tools.allowed.is_some() => Ok(None),
+        Err(reason) => Err(reason),
+    }
+}
+
+fn operation_id<'a>(method: &str, spec: &'a Value) -> Result<Option<&'a str>> {
+    if !matches!(
+        method,
+        "get" | "post" | "put" | "patch" | "delete" | "head" | "options" | "trace"
+    ) {
+        return Ok(None);
+    }
+    if !spec.is_object() {
+        return Err("Invalid OpenAPI Operation: expected an object");
+    }
+    spec.get("operationId")
+        .map(|id| {
+            id.as_str()
+                .ok_or("Invalid OpenAPI operationId: expected a string")
+        })
+        .transpose()
 }
 
 pub fn load(doc: &Value, args: &ApiSpec) -> Result<Vec<Operation>> {
@@ -200,6 +328,16 @@ pub fn discover(
     collect(doc, args, None, existing)
 }
 
+fn openapi_version(version: &Value) -> Result<()> {
+    let version = version
+        .as_str()
+        .ok_or("Invalid OpenAPI openapi field: expected a version string")?;
+    if !version.starts_with("3.") {
+        return Err("Unsupported OpenAPI version: expected 3.x");
+    }
+    Ok(())
+}
+
 fn collect(
     doc: &Value,
     args: &ApiSpec,
@@ -214,7 +352,8 @@ fn collect(
         seen: Default::default(),
         operations: vec![],
     };
-    if doc["openapi"].as_str().is_some_and(|v| v.starts_with("3.")) {
+    if let Some(version) = doc.get("openapi") {
+        openapi_version(version)?;
         openapi(doc, args, &mut tools)?;
     } else if doc["info"]["schema"]
         == "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"

@@ -1,0 +1,267 @@
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    process::{Command, Output, Stdio},
+};
+
+fn import(file: &Path, catalog: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_api2mcp"))
+        .arg("import")
+        .arg(file)
+        .args([
+            "--name",
+            "widgets",
+            "--allow",
+            "listWidgets",
+            "--allow",
+            "createWidget",
+            "--output",
+        ])
+        .arg(catalog)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn openapi_equivalent_fixtures_import_and_validate() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut catalogs = Vec::new();
+    for extension in ["json", "yaml"] {
+        let file =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/openapi-3.0.2.{extension}"));
+        let catalog = dir.path().join(format!("catalog-{extension}.json"));
+        let output = import(&file, &catalog);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let output = Command::new(env!("CARGO_BIN_EXE_api2mcp"))
+            .args(["validate", "--config"])
+            .arg(&catalog)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut document: serde_json::Value =
+            serde_json::from_slice(&fs::read(catalog).unwrap()).unwrap();
+        document.as_object_mut().unwrap().remove("spec");
+        assert_eq!(document["tools"]["listWidgets"]["method"], "GET");
+        assert_eq!(document["tools"]["createWidget"]["method"], "POST");
+        assert_eq!(document["tools"].as_object().unwrap().len(), 2);
+        assert!(document["connection"].get("headers").is_none());
+        catalogs.push(document);
+    }
+    assert_eq!(catalogs[0], catalogs[1]);
+}
+
+#[test]
+fn openapi_existing_selection_ignores_unselectable_operation_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("widgets.json");
+    let catalog = dir.path().join("catalog.json");
+    let mut document: serde_json::Value =
+        serde_json::from_str(include_str!("openapi-3.0.2.json")).unwrap();
+    fs::write(&file, document.to_string()).unwrap();
+    assert!(import(&file, &catalog).status.success());
+
+    document["paths"]["/other"] = serde_json::json!({"get": {"operationId": []}});
+    fs::write(&file, document.to_string()).unwrap();
+    let discovery = import(&file, &dir.path().join("strict.json"));
+    assert!(!discovery.status.success());
+    assert!(String::from_utf8_lossy(&discovery.stderr).contains("Invalid OpenAPI operationId"));
+    let validation = Command::new(env!("CARGO_BIN_EXE_api2mcp"))
+        .args(["validate", "--config"])
+        .arg(&catalog)
+        .output()
+        .unwrap();
+    assert!(validation.status.success(), "{validation:?}");
+    assert_openapi_serves_selection(&catalog);
+
+    document["paths"]["/other"]["get"]["operationId"] = serde_json::json!("listWidgets");
+    fs::write(&file, document.to_string()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_api2mcp"))
+        .args(["validate", "--config"])
+        .arg(&catalog)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Unknown or ambiguous operation"));
+}
+
+fn assert_openapi_serves_selection(catalog: &Path) {
+    use serde_json::{Value, json};
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_api2mcp"))
+        .args(["serve", "--config"])
+        .arg(catalog)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut send = |message: Value| -> Value {
+        writeln!(stdin, "{message}").unwrap();
+        if message.get("id").is_none() {
+            return Value::Null;
+        }
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    send(
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}
+        }}),
+    );
+    send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let list = send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|tool| tool["name"] == "listWidgets"));
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn openapi_local_path_item_reference_imports_both_operations() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("path-item.json");
+    let catalog = dir.path().join("catalog.json");
+    let mut document: serde_json::Value =
+        serde_json::from_str(include_str!("openapi-3.0.2.json")).unwrap();
+    document["x-widgets"] = document["paths"]["/widgets"].take();
+    document["paths"]["/widgets"] = serde_json::json!({"$ref": "#/x-widgets"});
+    fs::write(&file, document.to_string()).unwrap();
+    let output = import(&file, &catalog);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn openapi_diagnostics_are_distinct_and_redacted() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = dir.path().join("catalog.json");
+    for (extension, source, expected, positioned) in [
+        ("json", r#"{"SECRET_VALUE": }"#, "Invalid JSON syntax", true),
+        (
+            "yaml",
+            "secret: [SECRET_VALUE, }
+",
+            "Invalid YAML syntax",
+            true,
+        ),
+        (
+            "yaml",
+            "? [SECRET_VALUE, second]
+: value
+",
+            "YAML definition conversion failed",
+            true,
+        ),
+        (
+            "yaml",
+            "openapi: []
+",
+            "Invalid OpenAPI openapi field",
+            false,
+        ),
+        (
+            "yaml",
+            "openapi: 2.0.0
+",
+            "Unsupported OpenAPI version",
+            false,
+        ),
+        (
+            "yaml",
+            "openapi: 3.0.2
+paths: []
+",
+            "Invalid OpenAPI paths",
+            false,
+        ),
+        (
+            "yaml",
+            "openapi: 3.0.2
+paths: {/a: {get: {operationId: []}}}
+",
+            "Invalid OpenAPI operationId",
+            false,
+        ),
+    ] {
+        let file = dir.path().join(format!("bad.{extension}"));
+        fs::write(&file, source).unwrap();
+        let output = import(&file, &catalog);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(expected), "{stderr}");
+        assert_eq!(
+            stderr.contains(" at line ") && stderr.contains(", column "),
+            positioned,
+            "{stderr}"
+        );
+        assert!(!stderr.contains("SECRET_VALUE"), "{stderr}");
+        assert!(!catalog.exists());
+    }
+}
+
+#[test]
+fn openapi_skipped_operation_does_not_echo_a_syntactically_valid_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("skipped.json");
+    let catalog = dir.path().join("catalog.json");
+    let mut document: serde_json::Value =
+        serde_json::from_str(include_str!("openapi-3.0.2.json")).unwrap();
+    document["paths"]["/widgets"]["head"] = serde_json::json!({"operationId": "SECRET_VALUE"});
+    fs::write(&file, document.to_string()).unwrap();
+    let output = import(&file, &catalog);
+    assert_eq!(output.status.code(), Some(3));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("Skipped operation: Unsupported method"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("SECRET_VALUE"), "{stderr}");
+    assert!(catalog.is_file());
+}
+
+#[test]
+fn openapi_invalid_references_fail_without_echoing_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("bad.json");
+    let catalog = dir.path().join("catalog.json");
+    for (reference, expected) in [
+        ("", "expected a string"),
+        ("#/paths/~1widgets", "Cyclic OpenAPI $ref"),
+        ("#/SECRET_VALUE", "Unresolved OpenAPI $ref"),
+        ("#/SECRET_VALUE~2", "expected a local JSON Pointer"),
+        ("#SECRET_VALUE", "expected a local JSON Pointer"),
+        ("#/%ZZSECRET_VALUE", "fragment encoding"),
+        ("#/openapi", "expected an object"),
+        ("https://example.test/SECRET_VALUE", "External OpenAPI $ref"),
+        ("SECRET_VALUE.yaml#/paths", "External OpenAPI $ref"),
+    ] {
+        let reference = if reference.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::json!(reference)
+        };
+        let document =
+            serde_json::json!({"openapi":"3.0.2", "paths":{"/widgets":{"$ref":reference}}});
+        fs::write(&file, document.to_string()).unwrap();
+        let output = import(&file, &catalog);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(!stderr.contains("SECRET_VALUE"));
+        assert!(!catalog.exists());
+    }
+}

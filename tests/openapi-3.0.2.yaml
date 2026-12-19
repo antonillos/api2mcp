@@ -1,0 +1,39 @@
+openapi: 3.0.2
+info:
+  title: Widgets
+  version: '1.0'
+servers:
+  - url: https://example.test
+security:
+  - bearerAuth: []
+paths:
+  /widgets:
+    get:
+      operationId: listWidgets
+      parameters:
+        - $ref: '#/components/parameters/%51ueryAlias'
+      responses:
+        '200': { description: OK }
+    post:
+      operationId: createWidget
+      requestBody:
+        $ref: '#/components/requestBodies/Widget'
+      responses:
+        '201': { description: Created }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer }
+  parameters:
+    QueryAlias:
+      $ref: '#/components/parameters/Query'
+    Query:
+      name: filter
+      in: query
+      required: true
+      schema: { type: string }
+  requestBodies:
+    Widget:
+      required: true
+      content:
+        application/json:
+          schema: { type: object }

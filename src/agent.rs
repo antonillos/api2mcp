@@ -3,9 +3,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod opencode;
+
 #[derive(clap::Subcommand)]
 pub enum Action {
-    /// Register a catalog with the selected client
+    /// Create or idempotently register a catalog with the selected client
     Install {
         #[arg(value_enum)]
         client: Client,
@@ -19,6 +21,17 @@ pub enum Action {
         #[arg(long)]
         print: bool,
     },
+    /// Update an existing local api2mcp OpenCode registration
+    Update {
+        #[arg(value_enum)]
+        client: Client,
+        /// Existing catalog to serve
+        #[arg(long)]
+        config: PathBuf,
+        /// MCP registration name
+        #[arg(long, default_value = "api2mcp")]
+        name: String,
+    },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -27,28 +40,59 @@ pub enum Client {
     Opencode,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RegistrationMode {
+    Install,
+    Update,
+}
+
 pub fn run(action: Action) -> Result<(), &'static str> {
-    let Action::Install {
-        client,
-        config,
-        name,
-        print,
-    } = action;
+    let (client, config, name, print, mode) = match action {
+        Action::Install {
+            client,
+            config,
+            name,
+            print,
+        } => (client, config, name, print, RegistrationMode::Install),
+        Action::Update {
+            client,
+            config,
+            name,
+        } => (client, config, name, false, RegistrationMode::Update),
+    };
+    if mode == RegistrationMode::Update && matches!(client, Client::Codex) {
+        return Err("Update is supported only for OpenCode");
+    }
     let catalog = validate_catalog(&name, config)?;
     let executable = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|_| "Cannot resolve executable")?;
     let snippet = registration(client, &name, &executable, &catalog)?;
+    publish_registration(client, &name, &snippet, print, mode)
+}
+
+fn publish_registration(
+    client: Client,
+    name: &str,
+    snippet: &str,
+    print: bool,
+    mode: RegistrationMode,
+) -> Result<(), &'static str> {
     if print {
         println!("{snippet}");
         return Ok(());
     }
-    install_config(client, &name, &snippet)
+    let path = config_path(client)?;
+    match (client, mode) {
+        (Client::Opencode, RegistrationMode::Install) => opencode::install(&path, name, snippet),
+        (Client::Opencode, RegistrationMode::Update) => opencode::update(&path, name, snippet),
+        (Client::Codex, RegistrationMode::Install) => install_config(&path, name, snippet),
+        (Client::Codex, RegistrationMode::Update) => Err("Update is supported only for OpenCode"),
+    }
 }
 
-fn install_config(client: Client, name: &str, snippet: &str) -> Result<(), &'static str> {
-    let path = config_path(client)?;
-    match create_config(&path, snippet) {
+fn install_config(path: &Path, name: &str, snippet: &str) -> Result<(), &'static str> {
+    match create_config(path, snippet) {
         Ok(()) => {
             println!("Registered {name} in {}", path.display());
             Ok(())
@@ -127,14 +171,7 @@ fn config_path(client: Client) -> Result<PathBuf, &'static str> {
                 .map(Ok)
                 .unwrap_or_else(|| home().map(|p| p.join(".config")))?
                 .join("opencode");
-            if dir
-                .join("opencode.jsonc")
-                .try_exists()
-                .map_err(|_| "Cannot inspect OpenCode configuration")?
-            {
-                return Err("Existing OpenCode JSONC configuration; use --print");
-            }
-            Ok(dir.join("opencode.json"))
+            Ok(dir)
         }
     }
 }

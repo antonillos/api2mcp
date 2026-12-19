@@ -28,7 +28,17 @@ api2mcp agent install codex --config /absolute/path/to/catalog.yaml --name my-ap
 
 The catalog must already exist. The registration uses the current `api2mcp` executable with `serve --config` and the absolute catalog path. The default name is `api2mcp`. Each catalog supplies the REST destination and selected operations.
 
-OpenCode registration targets its v2 configuration format. The command creates the user configuration atomically when the target file is absent. If the file exists or another process creates it first, the command refuses to replace it. An existing `opencode.jsonc` also requires a manual merge.
+OpenCode registration adds the named server under `mcp.servers` in the global OpenCode V2 configuration (`$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`). It creates `opencode.json` if neither global file exists. If exactly one exists, it edits that file in place without reformatting unrelated settings or comments. If both `opencode.json` and `opencode.jsonc` exist, it refuses to choose between them.
+
+Running the same install again leaves the file unchanged. A different command for the same name is a conflict. To change the command of an existing local `api2mcp` registration in OpenCode, use the separate update command:
+
+```sh
+api2mcp agent update opencode --config /absolute/path/to/catalog.yaml --name my-api
+```
+
+Update requires the named registration to exist and changes only its executable and catalog path in the `command` array. It preserves other server settings, unrelated configuration, formatting and JSONC comments. It rejects missing registrations, remote servers and commands belonging to another program. The old `install ... --update` option is not supported. Codex install behavior is unchanged: it only creates a missing configuration file, and `agent update codex` reports that update is supported only for OpenCode.
+
+Install and update serialize through a shared `.api2mcp-install.lock` file in the OpenCode configuration directory. The installer resolves symlinked ancestors once, but rejects a symlink at the `opencode` directory, configuration file, or lock file. It rechecks the selected file and its contents before atomic publication, and on Unix checks that the lock path still names the locked inode. These checks are not a guarantee against concurrent path substitution, and the lock does not coordinate with external editors.
 
 Use `--print` to generate the configuration without writing any files. For example, to prepare a registration for an existing OpenCode v2 configuration, run the following command.
 
@@ -39,7 +49,7 @@ api2mcp agent install opencode \
 
 Merge the printed server entry into `mcp.servers` for OpenCode v2. For Codex, add the printed TOML table to your configuration. Choose a name that is unused in the client. Close the client before editing its configuration to reduce the chance of concurrent changes.
 
-After creating the configuration or merging a printed registration, restart the client or start a new session to load the registration. api2mcp advertises its icon in the MCP initialization response for clients that display server icons.
+OpenCode V2 watches configuration changes; use `/reload` if you need to force a reload. For Codex, start a new session to load the registration. api2mcp advertises its icon in the MCP initialization response for clients that display server icons.
 
 ## Create a tool catalog
 

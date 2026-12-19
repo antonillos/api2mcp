@@ -41,6 +41,32 @@ struct Connection {
 }
 
 impl Connection {
+    fn validate_token_url(&self) -> Result<()> {
+        let url = self.url.as_deref().ok_or(
+            "Token authentication requires connection.url; use --base-url with an HTTPS URL on import",
+        )?;
+        let parsed = reqwest::Url::parse(url)
+            .map_err(|_| "Invalid connection.url; use an absolute HTTPS base URL")?;
+        if !secure_token_url(url, &parsed) {
+            return Err(
+                "Invalid connection.url; use an absolute HTTPS base URL without credentials, query, fragment, or templates",
+            );
+        }
+        Ok(())
+    }
+
+    fn validate_auth_replacement(&self, replace: bool) -> Result<()> {
+        if !replace
+            && (self.oauth
+                || self.keychain.is_some()
+                || self.account.is_some()
+                || self.token_env().is_err())
+        {
+            return Err("Incompatible authentication; use --replace-auth with --token-env");
+        }
+        Ok(())
+    }
+
     fn token_env(&self) -> Result<Option<String>> {
         if self.oauth {
             return Err("OAuth is not supported");
@@ -58,6 +84,15 @@ impl Connection {
             .ok_or("Expected only Authorization: Bearer {env:VARIABLE}")?;
         Ok(Some(token.into()))
     }
+}
+
+fn secure_token_url(url: &str, parsed: &reqwest::Url) -> bool {
+    parsed.scheme() == "https"
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
+        && !url.contains(['{', '}'])
 }
 
 #[derive(Serialize, Deserialize)]
@@ -90,7 +125,7 @@ fn read_definition(file: &Path) -> Result<(PathBuf, Value)> {
         .canonicalize()
         .map_err(|_| "Cannot locate definition")?;
     let bytes = fs::read(&spec).map_err(|_| "Cannot read definition")?;
-    let doc: Value = serde_yaml_ng::from_slice(&bytes).map_err(|_| "Invalid definition")?;
+    let doc = import::parse_definition(&spec, &bytes)?;
     Ok((spec, doc))
 }
 
@@ -165,11 +200,17 @@ impl Catalog {
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self> {
+        Self::parse_with_auth_replacement(bytes, false)
+    }
+
+    fn parse_with_auth_replacement(bytes: &[u8], replace: bool) -> Result<Self> {
         let catalog: Self = serde_yaml_ng::from_slice(bytes).map_err(|_| "Invalid tool catalog")?;
         if !valid_name(&catalog.name) || catalog.tools.is_empty() {
             return Err("Invalid tool catalog");
         }
-        catalog.connection.token_env()?;
+        if !replace {
+            catalog.connection.token_env()?;
+        }
         catalog.validate_profiles()?;
         Ok(catalog)
     }
@@ -185,6 +226,26 @@ impl Catalog {
 
     pub fn read(path: &Path) -> Result<Self> {
         Self::parse(&fs::read(path).map_err(|_| "Cannot read catalog")?)
+    }
+
+    pub fn read_for_auth_replacement(path: &Path) -> Result<Self> {
+        Self::parse_with_auth_replacement(&fs::read(path).map_err(|_| "Cannot read catalog")?, true)
+    }
+
+    pub fn set_token_env(&mut self, name: &str, replace: bool) -> Result<()> {
+        if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+            return Err("Invalid token environment variable name");
+        }
+        self.connection.validate_token_url()?;
+        let c = &mut self.connection;
+        c.validate_auth_replacement(replace)?;
+        c.oauth = false;
+        c.keychain = None;
+        c.account = None;
+        c.headers.clear();
+        c.headers
+            .insert("Authorization".into(), format!("Bearer {{env:{name}}}"));
+        Ok(())
     }
 
     pub fn update(&mut self, path: &Path) -> Result<Vec<String>> {

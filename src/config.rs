@@ -184,9 +184,9 @@ impl ApiSpec {
     }
 
     fn read_definition(&self, directory: &Path) -> Result<serde_json::Value, &'static str> {
-        let data =
-            std::fs::read(directory.join(&self.file)).map_err(|_| "Cannot read definition")?;
-        serde_yaml_ng::from_slice(&data).map_err(|_| "Invalid definition")
+        let path = directory.join(&self.file);
+        let data = std::fs::read(&path).map_err(|_| "Cannot read definition")?;
+        import::parse_definition(&path, &data)
     }
 
     pub fn operations(&self, directory: &Path) -> Result<Vec<import::Operation>, &'static str> {

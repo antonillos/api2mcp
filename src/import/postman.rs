@@ -54,17 +54,10 @@ pub(super) fn collect(doc: &Value, args: &ApiSpec, tools: &mut Selection) -> Res
     let mut ids = Vec::with_capacity(entries.len());
     for entry in &entries {
         let id = if qualified[&(&entry.folder, &entry.id)] > 1 {
-            match route_id(entry, doc, args) {
-                Ok(id) => id,
-                Err(error) => {
-                    if !tools.existing.is_empty() {
-                        return Err(error);
-                    }
-                    tools.skipped += 1;
-                    eprintln!("Skipped request with invalid route: {error}");
-                    continue;
-                }
-            }
+            let Some(id) = route_id_or_skip(entry, doc, args, tools)? else {
+                continue;
+            };
+            id
         } else if counts[&entry.id] > 1 {
             format!("{}{}", entry.folder, entry.id)
         } else {
@@ -73,6 +66,25 @@ pub(super) fn collect(doc: &Value, args: &ApiSpec, tools: &mut Selection) -> Res
         ids.push((entry, id));
     }
     add_entries(ids, doc, args, tools)
+}
+
+fn route_id_or_skip(
+    entry: &Entry<'_>,
+    doc: &Value,
+    args: &ApiSpec,
+    tools: &mut Selection<'_>,
+) -> Result<Option<String>> {
+    match route_id(entry, doc, args) {
+        Ok(id) => Ok(Some(id)),
+        Err(error) => {
+            if !tools.existing.is_empty() {
+                return Err(error);
+            }
+            tools.skipped += 1;
+            eprintln!("Skipped request with invalid route: {error}");
+            Ok(None)
+        }
+    }
 }
 
 const MAX_GENERATED_ID: usize = 48;
@@ -160,7 +172,7 @@ fn add_entry(
                 entry.item["name"].as_str().unwrap_or_default()
             );
         }
-        tools.add(id, || {
+        tools.add(id, Some(id), || {
             postman_request::parse(
                 id,
                 &entry.item["request"],

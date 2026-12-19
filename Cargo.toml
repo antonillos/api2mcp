@@ -17,3 +17,4 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "nat
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = { package = "serde-saphyr", version = "3" }
+jsonc-parser = "0.34.2"

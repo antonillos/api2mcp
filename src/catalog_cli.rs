@@ -25,6 +25,9 @@ pub enum Command {
         /// Enable an operation by ID (repeatable)
         #[arg(long)]
         allow: Vec<String>,
+        /// Environment variable containing a bearer token
+        #[arg(long)]
+        token_env: Option<String>,
     },
     /// Refresh the catalog from its definition while retaining existing access rules
     Update {
@@ -49,6 +52,12 @@ pub enum Command {
         /// Disable every operation
         #[arg(long)]
         none: bool,
+        /// Environment variable containing a bearer token
+        #[arg(long)]
+        token_env: Option<String>,
+        /// Explicitly replace incompatible authentication
+        #[arg(long, requires = "token_env")]
+        replace_auth: bool,
     },
     /// Check the configuration and effective tools without starting a server
     Validate {
@@ -71,14 +80,24 @@ pub fn run(command: Command) -> Result<ExitCode, &'static str> {
             destination,
             base_url,
             allow,
-        } => import(&file, name, destination, base_url, &allow),
+            token_env,
+        } => import(
+            &file,
+            name,
+            destination,
+            base_url,
+            &allow,
+            token_env.as_deref(),
+        ),
         Command::Update { config, dry_run } => update(&config, dry_run).map(success),
         Command::List { config } => list_catalog(&config).map(success),
         Command::Configure {
             config,
             allow,
             none,
-        } => configure(&config, allow, none).map(success),
+            token_env,
+            replace_auth,
+        } => configure(&config, allow, none, token_env.as_deref(), replace_auth).map(success),
         Command::Validate { config, profile } => validate(config, profile).map(success),
     }
 }
@@ -96,6 +115,7 @@ fn import(
     destination: storage::Destination,
     base_url: Option<String>,
     allow: &[String],
+    token_env: Option<&str>,
 ) -> Result<ExitCode, &'static str> {
     let managed = destination.is_managed();
     let path = destination.path(&name)?;
@@ -105,9 +125,24 @@ fn import(
     if count == 0 {
         return Err("No supported operations found");
     }
-    catalog.select_import(allow)?;
+    prepare_import(&mut catalog, allow, token_env)?;
     save_import(&path, &mut catalog, managed)?;
+    if let Some(name) = token_env {
+        report_token_availability(name);
+    }
     Ok(ExitCode::from(if skipped == 0 { 0 } else { 3 }))
+}
+
+fn prepare_import(
+    catalog: &mut Catalog,
+    allow: &[String],
+    token_env: Option<&str>,
+) -> Result<(), &'static str> {
+    catalog.select_import(allow)?;
+    if let Some(name) = token_env {
+        catalog.set_token_env(name, false)?;
+    }
+    Ok(())
 }
 
 fn report_import(count: usize, skipped: usize, requests: Option<usize>) {
@@ -144,19 +179,65 @@ fn update(config: &Path, dry_run: bool) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn configure(config: &Path, allow: Vec<String>, none: bool) -> Result<(), &'static str> {
-    let mut catalog = Catalog::read(config)?;
-    let selected = if allow.is_empty() && !none {
-        prompt(&catalog)?
-    } else {
-        Some(allow)
-    };
-    let Some(ids) = selected else {
-        println!("Cancelled. No changes saved.");
+fn configure(
+    config: &Path,
+    allow: Vec<String>,
+    none: bool,
+    token_env: Option<&str>,
+    replace_auth: bool,
+) -> Result<(), &'static str> {
+    let mut catalog = read_for_configuration(config, token_env, replace_auth)?;
+    if !configure_selection(&mut catalog, &allow, none, token_env.is_some())? {
         return Ok(());
+    }
+    save_selection(config, &catalog, false)?;
+    if let Some(name) = token_env {
+        report_token_availability(name);
+    }
+    Ok(())
+}
+
+fn read_for_configuration(
+    config: &Path,
+    token_env: Option<&str>,
+    replace_auth: bool,
+) -> Result<Catalog, &'static str> {
+    let mut catalog = if token_env.is_some() {
+        Catalog::read_for_auth_replacement(config)?
+    } else {
+        Catalog::read(config)?
     };
-    catalog.select(&ids)?;
-    save_selection(config, &catalog, false)
+    if let Some(name) = token_env {
+        catalog.set_token_env(name, replace_auth)?;
+    }
+    Ok(catalog)
+}
+
+fn configure_selection(
+    catalog: &mut Catalog,
+    allow: &[String],
+    none: bool,
+    has_token: bool,
+) -> Result<bool, &'static str> {
+    if !allow.is_empty() || none {
+        catalog.select(allow)?;
+    } else if !has_token {
+        let Some(ids) = prompt(catalog)? else {
+            println!("Cancelled. No changes saved.");
+            return Ok(false);
+        };
+        catalog.select(&ids)?;
+    }
+    Ok(true)
+}
+
+fn report_token_availability(name: &str) {
+    let status = if std::env::var(name).is_ok() {
+        "available"
+    } else {
+        "unavailable"
+    };
+    println!("Token environment variable {name}: {status}");
 }
 
 fn save_selection(config: &Path, catalog: &Catalog, create: bool) -> Result<(), &'static str> {
