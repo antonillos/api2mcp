@@ -21,8 +21,18 @@ xdg_home="$tmp_root/xdg-home"
 mkdir -p "$home_xdg" "$xdg_home"
 out="$tmp_root/output.txt"
 
+# Simulate a nonportable ln option that succeeds without publishing a link.
+portable_bin="$tmp_root/portable-bin"
+mkdir -p "$portable_bin"
+cat > "$portable_bin/ln" <<'MOCK_LN'
+#!/bin/sh
+if [ "${1:-}" = -h ]; then exit 0; fi
+exec /bin/ln "$@"
+MOCK_LN
+chmod 700 "$portable_bin/ln"
+
 # The explicit XDG path is the global OpenCode skills root.
-env HOME="$home_xdg" XDG_CONFIG_HOME="$xdg_home" API2MCP_UPDATE_OPENCODE_SKILL=0 sh "$helper" >"$out"
+env PATH="$portable_bin:$PATH" HOME="$home_xdg" XDG_CONFIG_HOME="$xdg_home" API2MCP_UPDATE_OPENCODE_SKILL=0 sh "$helper" >"$out"
 skill_root="$xdg_home/opencode/skills"
 skill_dir="$skill_root/api2mcp-setup"
 skill_file="$skill_dir/SKILL.md"
@@ -32,6 +42,13 @@ printf "preserve\n" > "$skill_dir/keep.txt"
 output=$(env HOME="$home_xdg" XDG_CONFIG_HOME="$xdg_home" API2MCP_UPDATE_OPENCODE_SKILL=0 sh "$helper")
 case "$output" in *"already current"*) ;; *) fail "Identical reinstall was not reported as a no-op" ;; esac
 [ -f "$skill_dir/keep.txt" ] || fail "Idempotent reinstall replaced the skill directory"
+
+# Adding a skill to an existing directory must also publish the file.
+add_xdg="$tmp_root/add-xdg"
+add_dir="$add_xdg/opencode/skills/api2mcp-setup"
+mkdir -p "$add_dir"
+env PATH="$portable_bin:$PATH" HOME="$home_xdg" XDG_CONFIG_HOME="$add_xdg" API2MCP_UPDATE_OPENCODE_SKILL=1 sh "$helper" >"$out"
+assert_same "$source_file" "$add_dir/SKILL.md"
 
 # An unset or relative XDG_CONFIG_HOME falls back to HOME/.config.
 home_fallback="$tmp_root/home-fallback"
@@ -125,6 +142,7 @@ mkdir -p "$target_dir/$target/release"
 printf "mock api2mcp binary\n" > "$target_dir/$target/release/api2mcp"
 MOCK_CARGO
 chmod 700 "$mock_bin/rustc" "$mock_bin/cargo"
+cp "$portable_bin/ln" "$mock_bin/ln"
 
 # A conflict is diagnosed before invoking the build tool or changing the binary.
 install_home="$tmp_root/install-home"

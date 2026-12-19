@@ -139,7 +139,7 @@ else
     done
     first_install_marker=$(mktemp "$install_dir/.api2mcp.pending.XXXXXX")
     publish_pending=1
-    if ! ln -h "$staged_binary" "$binary_path"; then
+    if ! ln -n "$staged_binary" "$binary_path"; then
         printf "Binary destination changed or cannot be created: %s\n" "$binary_path" >&2
         exit 1
     fi

@@ -258,7 +258,7 @@ case "$skill_state" in
             fail "Cannot create OpenCode skill directory: $skill_dir"
         fi
         check_directory_chain "$skill_dir"
-        if ! ln -h "$stage_file" "$skill_file"; then
+        if ! ln -n "$stage_file" "$skill_file"; then
             fail "Cannot publish canonical OpenCode skill without overwriting an existing file: $skill_file"
         fi
         rm -f "$stage_file" 2>/dev/null || :
@@ -276,7 +276,7 @@ case "$skill_state" in
             fail "OpenCode skill destination changed during installation: $skill_file"
         fi
         recovery_marker=$(mktemp "$skills_root/.api2mcp-setup.pending.XXXXXX") || fail "Cannot create skill recovery marker"
-        if ! ln -h "$stage_file" "$skill_file"; then
+        if ! ln -n "$stage_file" "$skill_file"; then
             fail "Cannot publish canonical OpenCode skill without overwriting an existing file: $skill_file"
         fi
         rm -f "$stage_file" 2>/dev/null || :
