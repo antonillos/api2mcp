@@ -2,7 +2,7 @@
 
 <img src="api2mcp-icon.png" alt="api2mcp icon" width="96">
 
-Run selected REST operations as MCP tools over stdio or Streamable HTTP using the Rust MCP SDK (rmcp). Use trusted definitions and review the selected operations, destination and response data before connecting a client.
+Run selected REST operations as MCP tools over stdio or Streamable HTTP using the Rust MCP SDK (rmcp). Use trusted definitions and review the selected operations, destination and response data before connecting a client. The CLI `import`, `list`, `configure`, and `validate` commands operate locally and do not call REST. Start `serve` or request MCP protocol `tools/list` only after the user explicitly authorizes exposing the selected tools to the approved API environment; invoke an API tool only with authorization for that operation and destination.
 
 ## Install from source
 
@@ -17,6 +17,16 @@ On macOS or Linux, copy or clone the repository to the target machine. Install c
 
 Run the script as your regular user. It builds a release binary using `Cargo.lock` and installs it in `~/.local/bin`. Add that directory to your `PATH` to run `api2mcp` by name. To choose another destination, run `INSTALL_DIR="$HOME/bin" ./install.sh`. Rerunning the script replaces the installed binary.
 
+The normal installation also copies the canonical `skills/api2mcp-setup/SKILL.md` into OpenCode global skill discovery: `$XDG_CONFIG_HOME/opencode/skills/api2mcp-setup/SKILL.md` when `XDG_CONFIG_HOME` is absolute, otherwise `$HOME/.config/opencode/skills/api2mcp-setup/SKILL.md`. It never invokes the `opencode` executable or edits global `opencode.json`/`opencode.jsonc`.
+
+If the destination already contains identical content, installation is a no-op for the skill. A different existing skill or any symlink/non-directory path component is reported and left untouched before Cargo builds or the binary changes. Review and back up the existing skill before explicitly updating with `API2MCP_UPDATE_OPENCODE_SKILL=1 ./install.sh`; the previous `SKILL.md` is retained in an owner-only backup, and the path is printed.
+
+The binary and skill are installed sequentially, not as one atomic transaction. If an error or HUP, INT, or TERM interrupts installation, either or both may already have changed; the installer does not automatically roll them back. Wait for any installer to finish, inspect both destinations and the reported backups and recovery markers, and resolve conflicts before retrying. An identical skill and executable binary are left unchanged on retry; if an identical binary is not executable, installation stops and asks you to review its permissions. A different skill requires explicit update consent. A retained binary backup or marker blocks replacing a different binary; a retained skill marker or an unresolved binary recovery file blocks replacing a different skill, even with the update flag. Review the current files and recovery files, then deliberately resolve the markers before retrying. An interrupted first skill install can leave an empty skill directory: inspect its contents before deciding whether to remove it or explicitly add the skill. The installer does not remove that directory automatically. Keep backups until you decide they are no longer needed.
+
+The skill installer uses the `.api2mcp-setup.lock` directory under the selected OpenCode skills root. An interruption immediately after creating the lock, before its cleanup handler is installed, can leave it behind. A later install refuses to proceed and reports the lock path. Verify that no api2mcp installer is still running before manually removing a confirmed stale lock; never remove a lock belonging to an active installer. Then inspect the destinations and recovery files before retrying.
+
+The installer rechecks destinations before replacement and rejects symlinks, but does not coordinate with external editors; a concurrent change between the check and publication can still be overwritten. Avoid concurrent changes during installation and recovery.
+
 ## Register a catalog with an agent
 
 After creating a catalog, register it with OpenCode or Codex:
@@ -26,9 +36,9 @@ api2mcp agent install opencode --config /absolute/path/to/catalog.yaml --name my
 api2mcp agent install codex --config /absolute/path/to/catalog.yaml --name my-api
 ```
 
-The catalog must already exist. The registration uses the current `api2mcp` executable with `serve --config` and the absolute catalog path. The default name is `api2mcp`. Each catalog supplies the REST destination and selected operations.
+The catalog must already exist. The registration uses the current `api2mcp` executable with `serve --config` and the absolute catalog path; it does not invoke or require the `opencode` executable. Registration changes global client configuration, so obtain separate user approval. The default name is `api2mcp`. Each catalog supplies the REST destination and selected operations. Use `agent install` for a new registration and `agent update opencode` only for an existing local api2mcp registration whose executable or catalog path must change.
 
-OpenCode registration adds the named server under `mcp.servers` in the global OpenCode V2 configuration (`$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`). It creates `opencode.json` if neither global file exists. If exactly one exists, it edits that file in place without reformatting unrelated settings or comments. If both `opencode.json` and `opencode.jsonc` exist, it refuses to choose between them.
+OpenCode registration adds the named server under `mcp.servers` in the global OpenCode V2 configuration (`$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`). It creates `opencode.json` if neither global file exists. If exactly one exists, it edits that file in place without reformatting unrelated settings or comments. If both `opencode.json` and `opencode.jsonc` exist, it refuses to choose between them. Do not infer precedence or delete, edit, rename, or merge either file automatically; require an explicit safe decision and follow applicable recovery instructions before retrying.
 
 Running the same install again leaves the file unchanged. A different command for the same name is a conflict. To change the command of an existing local `api2mcp` registration in OpenCode, use the separate update command:
 
@@ -47,7 +57,7 @@ api2mcp agent install opencode \
   --config /absolute/path/to/catalog.yaml --name my-api --print
 ```
 
-Merge the printed server entry into `mcp.servers` for OpenCode v2. For Codex, add the printed TOML table to your configuration. Choose a name that is unused in the client. Close the client before editing its configuration to reduce the chance of concurrent changes.
+Merge the printed server entry into `mcp.servers` for OpenCode v2 only after the user has approved the target configuration. For Codex, add the printed TOML table only with the user's approval. Choose a name that is unused in the client. Close the client before editing its configuration to reduce the chance of concurrent changes. If both global OpenCode files exist, do not use `--print` or a manual merge to bypass the install refusal; obtain an explicit safe resolution and follow applicable recovery instructions first.
 
 OpenCode V2 watches configuration changes; use `/reload` if you need to force a reload. For Codex, start a new session to load the registration. api2mcp advertises its icon in the MCP initialization response for clients that display server icons.
 
@@ -71,7 +81,7 @@ Supported operations start disabled. Repeat `--allow ID` during import or config
 
 ### Choose managed storage
 
-When using an AI agent, ask it to follow the [api2mcp setup skill](skills/api2mcp-setup/SKILL.md) before importing. It asks whether to use the project or your user account and shows the full destination path before writing.
+The canonical [api2mcp setup skill](skills/api2mcp-setup/SKILL.md) is bundled in this repository. When an OpenCode session is rooted at this checkout, the project-local `opencode.json` exposes `./skills`; invoke `@api2mcp-setup` before importing. The standard `./install.sh` also installs this same source into global skill discovery, so another session outside the checkout can load it without a separate skill repository. Neither the project-local source nor global skill installation edits the global OpenCode JSON configuration.
 
 ```sh
 api2mcp import /absolute/path/to/definition.json --name monitoring \

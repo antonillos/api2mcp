@@ -1,19 +1,70 @@
 ---
 name: api2mcp-setup
-description: Guide a user through importing an API definition into project or global api2mcp storage and preparing its MCP registration.
+description: Safely import a trusted local API definition into an api2mcp catalog and, only with separate authorization, register it with an MCP client.
 ---
 
 # Set up api2mcp
 
-1. Confirm the trusted OpenAPI document or Postman Collection v2.1, catalog name, intended REST environment, and operations to expose. Request missing values without asking for credential values.
-2. Before writing any files, use the agent's available user dialogue to offer **Project**, **Global**, and **Cancel**. Show the absolute storage directory and resulting `catalogs/NAME.yaml` path for each available scope. Project uses `.api2mcp` under the user-confirmed absolute project root. Global uses `$XDG_CONFIG_HOME/api2mcp` when `XDG_CONFIG_HOME` is absolute, or `$HOME/.config/api2mcp` otherwise. If no dialogue tool is available, ask in chat and wait. Cancellation ends setup without writing.
-3. Before writing inside a Git repository, verify that Git excludes the destination and that it is untracked. If the check fails, ask the user to arrange the exclusion or explicitly choose a path outside the repository. Leave the repository's ignore rules untouched. Ask separately for approval to stage a reviewed definition under `definitions/NAME/` in the selected storage directory, or use the existing trusted definition. Preserve relative references, leave the original in place, and avoid overwriting existing files or writing through symbolic links. Skip copying files that contain secrets. Keep credentials in environment variables or the macOS Keychain.
-4. Run exactly one matching import command, with placeholders replaced by the agreed values. Add `--base-url` only when overriding the REST destination. Add `--allow ID` only for operations the user approved.
+## Skill availability
 
-   ```sh
-   api2mcp import SOURCE --name NAME --scope project --project-root ABSOLUTE_ROOT
-   api2mcp import SOURCE --name NAME --scope global
-   ```
+The canonical source is `skills/api2mcp-setup/SKILL.md` in the api2mcp repository. The project-local `opencode.json` exposes `./skills` when a session is rooted at that checkout. The normal `./install.sh` also installs this file into OpenCode global skill discovery under `$XDG_CONFIG_HOME/opencode/skills/api2mcp-setup` when `XDG_CONFIG_HOME` is absolute, or `$HOME/.config/opencode/skills/api2mcp-setup` otherwise. This does not edit global `opencode.json` or `opencode.jsonc` and does not require the OpenCode executable.
 
-5. Use the absolute catalog path from the import result for `list` and `validate` and review any skipped operations. If a valid catalog requires registration, ask which client to register with and use `api2mcp agent install CLIENT --config ABSOLUTE_CATALOG_PATH` with that approval. Use `--print` to prepare a merge into existing client configuration. Ask the user to start a new client session after registration.
-6. Only exercise a tool against the approved REST environment with the user's authorization. The storage choice takes place during setup, before serving. MCP confirmation governs individual API calls.
+An identical installed copy is left unchanged. If a different skill already exists, the installer stops and does not overwrite it. Review and back up the current `SKILL.md` before running `API2MCP_UPDATE_OPENCODE_SKILL=1 ./install.sh`; the previous file is retained in an owner-only backup whose path is printed. The installer refuses symlinked path components and does not prompt interactively.
+
+## Confirm inputs and permissions
+
+1. Confirm the trusted local OpenAPI 3.x JSON/YAML or Postman Collection v2.1 path, catalog name, exact REST environment/base URL, and the operation IDs the user authorizes. Ask for missing information; never guess an environment, operation, or credential.
+2. Use the original local definition path for import. Do not copy or stage the definition unless the user separately approves a reviewed copy. Preserve relative references and keep private definitions and catalogs out of Git.
+3. Before writing any files, use the available user dialogue to offer **Project**, **Global**, and **Cancel**. Show the absolute storage directory and resulting `catalogs/NAME.yaml` path for each available scope. Project uses `.api2mcp` under the confirmed absolute project root. Global uses `$XDG_CONFIG_HOME/api2mcp` when `XDG_CONFIG_HOME` is absolute, or `$HOME/.config/api2mcp` otherwise. If dialogue is unavailable, ask in chat and wait. Cancellation ends setup without writing.
+4. Before writing inside a Git repository, verify that the destination is ignored and untracked. If not, ask the user to arrange exclusion or choose a path outside the repository; do not edit ignore rules. Avoid overwriting files or writing through symbolic links. Ask separately before staging a reviewed definition copy under `definitions/NAME/`; skip files that contain secrets. Keep private definitions and catalogs in user-controlled storage with restrictive permissions. Preserve existing ownership and modes; ask before changing permissions and never broaden access automatically.
+5. Never ask for credential values. Keep them in an environment variable or the macOS Keychain, not in command arguments, catalogs, URLs, definitions, logs, or reports. Pass only a variable name, such as `--token-env API_TOKEN`; do not inspect, echo, or print its value. api2mcp may report whether the variable is available, but not its value.
+6. Treat storage, client registration, and REST access as separate decisions. Get the user's explicit approval before changing client configuration, starting a server, exposing tools, or making any API call.
+
+## Import the original local definition
+
+Use the original YAML/JSON at its existing absolute path; import does not require the OpenCode executable. Do not run `opencode --version` or make its presence a prerequisite for importing or registering an api2mcp catalog.
+
+After the user has chosen Project or Global storage, run exactly one matching import command. Use the exact user-approved HTTPS REST base URL; do not infer a production/staging destination from the definition. Omit `--base-url` only when the local definition already declares the exact approved HTTPS destination. For authenticated catalogs, ensure the resulting base URL is HTTPS.
+
+```sh
+api2mcp import /absolute/path/to/original.yaml --name NAME \
+  --scope project --project-root /absolute/path/to/project \
+  --base-url https://approved.example/api \
+  --allow getPet \
+  --token-env API_TOKEN
+```
+
+Use `--scope global` instead of `--scope project --project-root ...` for Global storage. Omit `--token-env` when authentication is not needed. `--token-env` takes only the environment variable name, never the secret value.
+
+Use repeatable `--allow ID` only for exact operations the user approved. Apply least privilege and expose only explicitly authorized operations; do not enable writes without explicit authorization or assume that a GET is harmless. When the installation request limits access to GET operations, expose only the explicitly authorized GET operations. If IDs are unknown or unapproved, omit all `--allow` flags: imported operations remain disabled. Inspect them locally with `api2mcp list`, get the user's decision, then select only approved IDs with `api2mcp configure --config ABSOLUTE_CATALOG_PATH --allow ID`.
+
+## Check diagnostics and inspect locally
+
+Never infer success from a printed catalog path or a command that appears to have run. Check the actual exit status, imported/skipped summary, and every diagnostic. Exit `0` means a complete import; exit `3` means a partial import and the catalog may already exist; exit `1` means a fatal error. Before retrying, verify whether the destination catalog was written and understand the diagnostic. Do not blindly retry or overwrite.
+
+Use the absolute catalog path from the import result:
+
+```sh
+api2mcp list --config /absolute/path/to/catalog.yaml
+api2mcp validate --config /absolute/path/to/catalog.yaml
+```
+
+The CLI `list` and `validate` commands read local files and do not call the REST API. Validation can resolve configured credentials locally, but does not send an API request. Review the selected IDs, methods, paths, and `connection.url`; stop and ask if anything differs from the user's approved scope.
+
+Do not start `api2mcp serve` or request MCP protocol `tools/list` unless the user separately authorizes exposing the selected tools to the chosen client and API environment. Do not invoke an API tool without explicit authorization for that operation and destination. MCP confirmation governs individual API calls; it does not replace the user's authorization to configure or connect the server.
+
+## Optional client registration
+
+Only after the catalog has been reviewed and the user explicitly approves the client configuration change, ask which client to register. `api2mcp agent install CLIENT --config ABSOLUTE_CATALOG_PATH --name NAME` uses the current `api2mcp` executable; it does not invoke or require the `opencode` executable. Do not block this command on an `opencode` binary check.
+
+Use `agent install` for a new registration. Use `agent update opencode` only when the named local api2mcp OpenCode registration already exists and its executable/catalog path must change; update does not create registrations and is not supported for Codex. The old `install --update` form is not supported. Use `--print` to preview a registration without writing, but do not use it to bypass a configuration conflict or approval.
+
+For example, after approval:
+
+```sh
+api2mcp agent install opencode --config /absolute/path/to/catalog.yaml --name NAME
+```
+
+OpenCode registration changes the user's global configuration. If both global `opencode.json` and `opencode.jsonc` exist, the installer refuses to choose. Stop and explain the conflict; require the user's explicit safe decision and follow any applicable recovery instructions. Never assume precedence, select one automatically, delete, rename, edit, or merge either file automatically, or retry through another route to avoid the refusal. If authorized resolution leaves exactly one file, use `install` for a new server and `update` only for an existing local api2mcp registration.
+
+After an authorized registration, explain how the chosen client reloads its configuration. Do not start the server or test API access unless the user has separately authorized that step.
