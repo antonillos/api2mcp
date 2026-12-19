@@ -222,7 +222,7 @@ fn postman_folder_names_distinguish_tools_and_json_body_is_required() {
         let schemas = tools(input, output);
         assert_eq!(
             schemas.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["A.topics", "B.topics"]
+            ["A.topics", "B.topics", "confirm_request"]
         );
         assert_eq!(schemas["B.topics"]["required"], json!(["body"]));
         assert!(schemas["B.topics"]["properties"]["body"].is_object());

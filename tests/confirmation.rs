@@ -36,6 +36,7 @@ fn delete_pet(answer: Option<Value>, approved: bool) {
         .unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
+    let use_structured_confirmation = answer.is_none();
     let capabilities = if answer.is_some() {
         json!({"elicitation":{"form":{}}})
     } else {
@@ -60,6 +61,18 @@ fn delete_pet(answer: Option<Value>, approved: bool) {
         assert_no_request(&listener);
         let response = json!({"jsonrpc":"2.0","id":prompt["id"],"result":answer});
         writeln!(input, "{response}").unwrap();
+    }
+    if use_structured_confirmation {
+        let reply = read_message(&mut output);
+        let confirmation = &reply["result"]["structuredContent"]["confirmation"];
+        assert_eq!(confirmation["tool"], "confirm_request");
+        assert!(confirmation["token"].is_string());
+        assert_no_request(&listener);
+        let confirm = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+            "name":confirmation["tool"],
+            "arguments":{"token":confirmation["token"],"confirm":approved}
+        }});
+        writeln!(input, "{confirm}").unwrap();
     }
     let worker = approved.then(|| {
         let listener = listener.try_clone().unwrap();
@@ -113,6 +126,11 @@ fn unchecked_confirmation_never_reaches_api() {
 }
 
 #[test]
-fn delete_without_elicitation_never_reaches_api() {
+fn structured_confirmation_decline_never_reaches_api() {
     delete_pet(None, false);
+}
+
+#[test]
+fn sends_delete_after_structured_confirmation() {
+    delete_pet(None, true);
 }

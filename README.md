@@ -167,7 +167,11 @@ JSON responses are decoded, plain text is a string and an empty response becomes
 {"ok":false,"status":null,"error":"Request not confirmed"}
 ```
 
-GET runs immediately with the default policy (auto). Set confirmation to required to prompt for GET as well. POST, PUT, PATCH and DELETE require an MCP form confirmation for each call. Check the tool, method and destination path, select **confirm** and submit within 60 seconds. The prompt omits headers, query values and request bodies. Declining, dismissing, leaving the box unchecked or using a client without form support prevents the HTTP request. The client supplies the decision, so only grant access to trusted clients.
+GET runs immediately with the default policy (auto). Set confirmation to required to prompt for GET as well. POST, PUT, PATCH and DELETE require confirmation for each call. If the client supports MCP form elicitation, review the tool, method and destination path and confirm within 60 seconds. Declining or dismissing the form prevents the HTTP request.
+
+Set `API2MCP_CONFIRMATION=structured` in the server process environment to use structured confirmation with clients that advertise forms but cannot display them, such as a tool bridge.
+
+When structured confirmation is selected or the client lacks form support, the tool returns a pending `confirmation` object in `structuredContent`. Show the user its `message`. After receiving the user's decision, call the tool named in `confirmation.tool` with its `token` and the user's boolean `confirm` answer. A token expires after 60 seconds and can be used once in the same MCP session. The prompt omits headers, query values and request bodies. Grant tool access only to trusted clients, as the client supplies the decision.
 
 ## Remote MCP with OpenCode
 
