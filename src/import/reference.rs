@@ -16,7 +16,7 @@ pub(super) fn resolve<'a>(root: &'a Value, mut value: &'a Value) -> Result<&'a V
     Ok(value)
 }
 
-fn target<'a>(root: &'a Value, reference: &Value) -> Result<&'a Value> {
+pub(super) fn target<'a>(root: &'a Value, reference: &Value) -> Result<&'a Value> {
     let reference = reference
         .as_str()
         .ok_or("Invalid OpenAPI $ref: expected a string")?;

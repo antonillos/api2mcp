@@ -146,6 +146,112 @@ fn openapi_local_path_item_reference_imports_both_operations() {
 }
 
 #[test]
+fn openapi_int64_bounds_reject_invalid_numbers_before_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut document: serde_json::Value =
+        serde_json::from_str(include_str!("openapi-3.0.2.json")).unwrap();
+    document["components"]["schemas"]["Count"] = serde_json::json!({
+        "type":"object","properties":{
+            "count":{"type":"integer","format":"int64","BOUND_FIELD":"BOUND_VALUE"}
+        }
+    });
+    let template = serde_json::to_string_pretty(&document).unwrap();
+    for (extension, bound, value, message) in [
+        (
+            "yaml",
+            "minimum",
+            "-9223372036854776000",
+            "YAML integer is outside the supported numeric range at line",
+        ),
+        (
+            "json",
+            "minimum",
+            "-9223372036854776000",
+            "OpenAPI int64 minimum",
+        ),
+        (
+            "yaml",
+            "minimum",
+            "9223372036854776000",
+            "OpenAPI int64 minimum",
+        ),
+        (
+            "yaml",
+            "maximum",
+            "9223372036854776000",
+            "OpenAPI int64 maximum",
+        ),
+        (
+            "json",
+            "maximum",
+            "18446744073709551616",
+            "OpenAPI int64 maximum",
+        ),
+    ] {
+        let file = dir.path().join(format!("widgets.{extension}"));
+        let catalog = dir.path().join("catalog.json");
+        let fixture = template
+            .replace("BOUND_FIELD", bound)
+            .replace("\"BOUND_VALUE\"", value);
+        fs::write(&file, fixture).unwrap();
+        let output = import(&file, &catalog);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(message), "{stderr}");
+        assert!(!stderr.contains(value), "{stderr}");
+        assert!(!catalog.exists());
+    }
+}
+
+#[test]
+fn openapi_int64_follows_nested_schema_references() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut document: serde_json::Value =
+        serde_json::from_str(include_str!("openapi-3.0.2.json")).unwrap();
+    document["openapi"] = serde_json::json!("3.1.0");
+    document["paths"]["/widgets"]["get"]["responses"]["200"]["content"]["application/json"]["schema"] =
+        serde_json::json!({"items":{"$ref":"#/x-count"}});
+    document["x-count"] = serde_json::json!({
+        "type":["integer","null"],"format":"int64","maximum":9_223_372_036_854_776_000u64
+    });
+    let file = dir.path().join("widgets.json");
+    let catalog = dir.path().join("catalog.json");
+    fs::write(&file, document.to_string()).unwrap();
+    let output = import(&file, &catalog);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("OpenAPI int64 maximum"));
+    assert!(!catalog.exists());
+}
+
+#[test]
+fn openapi_int64_accepts_exact_endpoints_and_fractional_bounds_and_ignores_payloads() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut document: serde_json::Value =
+        serde_json::from_str(include_str!("openapi-3.0.2.json")).unwrap();
+    let payload = serde_json::json!({"type":"integer","format":"int64","maximum":9_223_372_036_854_776_000u64});
+    document["x-sample"] = payload.clone();
+    document["components"]["schemas"]["Count"] = serde_json::json!({
+        "type":"integer","format":"int64","minimum":i64::MIN,"maximum":i64::MAX,
+        "example":payload.clone(),"default":payload.clone(),"x-schema":payload.clone()
+    });
+    document["components"]["schemas"]["Even"] = serde_json::json!({
+        "type":"integer","format":"int64","minimum":1.5
+    });
+    document["paths"]["x-sample"] = serde_json::json!({
+        "get":{"responses":{"200":{"content":{"application/json":{"schema":payload}}}}}
+    });
+
+    for extension in ["yaml", "json"] {
+        let file = dir.path().join(format!("widgets.{extension}"));
+        let catalog = dir.path().join(format!("catalog-{extension}.json"));
+        fs::write(&file, document.to_string()).unwrap();
+        let output = import(&file, &catalog);
+        assert!(output.status.success(), "{output:?}");
+        assert!(catalog.is_file());
+    }
+}
+
+#[test]
 fn openapi_diagnostics_are_distinct_and_redacted() {
     let dir = tempfile::tempdir().unwrap();
     let catalog = dir.path().join("catalog.json");

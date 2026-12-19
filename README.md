@@ -252,6 +252,7 @@ OpenCode expands the environment reference. All clients with this token can invo
 - GET, POST, PUT, PATCH and DELETE. Tools can change remote data. Only enable operations you intend the client to execute.
 - OpenAPI 3.x JSON or YAML with explicit operationId. URL precedence is CLI override, then the first operation, path or document server. Use absolute HTTP(S) URLs without server variables. The override replaces the entire base including its path prefix.
 - Use whole-segment path placeholders and query parameters. Both take strings. The reserved argument `body` accepts arbitrary JSON for application/json request bodies. Path Items, Parameters and Request Bodies support same-document JSON Pointer `$ref` values. External `$ref` values are rejected when resolving these objects. Operation parameters override path parameters with the same name and location. Schema validation, header/cookie parameters and complex serialization are outside this subset.
+- OpenAPI `integer` schemas with `format: int64` require `minimum` and `maximum` to fall within the signed 64-bit range. Write the exact endpoints as integer literals to avoid floating-point rounding.
 - Skipped OpenAPI operations are reported by HTTP method and one-based path number, with path keys ordered lexicographically.
 
 ### Postman Collection v2.1.0

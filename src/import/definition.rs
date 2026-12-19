@@ -2,6 +2,12 @@ use serde_json::Value;
 use std::path::Path;
 
 pub(crate) fn parse_definition(path: &Path, bytes: &[u8]) -> Result<Value, String> {
+    let doc = parse_value(path, bytes)?;
+    super::int64_bounds::validate(&doc)?;
+    Ok(doc)
+}
+
+fn parse_value(path: &Path, bytes: &[u8]) -> Result<Value, String> {
     if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
@@ -40,6 +46,9 @@ fn yaml_message(error: &serde_yaml_ng::Error) -> &'static str {
         | Error::Eof { .. }
         | Error::IndentationError { .. }
         | Error::InvalidUtf8Input => "Invalid YAML syntax in definition",
+        Error::Message { msg, .. } if msg == "JSON number out of range" => {
+            "YAML integer is outside the supported numeric range"
+        }
         _ => "YAML definition conversion failed",
     }
 }

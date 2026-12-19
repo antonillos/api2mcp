@@ -1,4 +1,5 @@
 mod definition;
+mod int64_bounds;
 #[cfg(test)]
 mod openapi_tests;
 mod postman;
