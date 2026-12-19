@@ -84,9 +84,14 @@ struct Selection<'a> {
     seen: std::collections::HashSet<String>,
     operations: Vec<Operation>,
     skipped: usize,
+    requests: Option<usize>,
 }
 
 impl Selection<'_> {
+    fn keeps_id(&self, name: &str) -> bool {
+        self.existing.contains(name) || self.allowed.as_ref().is_some_and(|ids| ids.contains(name))
+    }
+
     fn includes(&self, name: &str) -> bool {
         self.allowed.as_ref().is_none_or(|ids| ids.contains(name))
     }
@@ -184,14 +189,14 @@ pub fn load(doc: &Value, args: &ApiSpec) -> Result<Vec<Operation>> {
         Some(args.allow.iter().cloned().collect()),
         &Default::default(),
     )
-    .map(|(ops, _)| ops)
+    .map(|(ops, _, _)| ops)
 }
 
 pub fn discover(
     doc: &Value,
     args: &ApiSpec,
     existing: &std::collections::BTreeSet<&str>,
-) -> Result<(Vec<Operation>, usize)> {
+) -> Result<(Vec<Operation>, usize, Option<usize>)> {
     collect(doc, args, None, existing)
 }
 
@@ -200,9 +205,10 @@ fn collect(
     args: &ApiSpec,
     allowed: Option<std::collections::HashSet<String>>,
     existing: &std::collections::BTreeSet<&str>,
-) -> Result<(Vec<Operation>, usize)> {
+) -> Result<(Vec<Operation>, usize, Option<usize>)> {
     let mut tools = Selection {
         skipped: 0,
+        requests: None,
         existing,
         allowed,
         seen: Default::default(),
@@ -223,5 +229,5 @@ fn collect(
     {
         return Err("Unknown or ambiguous operation");
     }
-    Ok((tools.operations, tools.skipped))
+    Ok((tools.operations, tools.skipped, tools.requests))
 }

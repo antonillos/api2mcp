@@ -250,6 +250,10 @@ fn tool_response(result: Result<(reqwest::StatusCode, Value), &'static str>) -> 
         Ok((status, data)) if status.is_success() => {
             CallToolResult::structured(json!({"ok":true,"status":status.as_u16(),"data":data}))
         }
+        Ok((StatusCode::UNAUTHORIZED, _)) => failure(
+            "API returned 401 Unauthorized. If your token has expired, renew it and restart the api2mcp server (or restart its MCP client).",
+            Some(StatusCode::UNAUTHORIZED.as_u16()),
+        ),
         Ok((status, _)) => failure("API returned a non-success status", Some(status.as_u16())),
         Err(error) => failure(error, None),
     }

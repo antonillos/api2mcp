@@ -99,15 +99,22 @@ fn import(
 ) -> Result<ExitCode, &'static str> {
     let managed = destination.is_managed();
     let path = destination.path(&name)?;
-    let (mut catalog, skipped) = Catalog::discover(file, name, base_url)?;
+    let (mut catalog, skipped, requests) = Catalog::discover(file, name, base_url)?;
     let count = catalog.tools.len();
-    println!("Imported {count} of {}, {skipped} skipped", count + skipped);
+    report_import(count, skipped, requests);
     if count == 0 {
         return Err("No supported operations found");
     }
     catalog.select_import(allow)?;
     save_import(&path, &mut catalog, managed)?;
     Ok(ExitCode::from(if skipped == 0 { 0 } else { 3 }))
+}
+
+fn report_import(count: usize, skipped: usize, requests: Option<usize>) {
+    println!("Imported {count} of {}, {skipped} skipped", count + skipped);
+    if let Some(requests) = requests {
+        println!("Discovered {count} operations from {requests} Postman requests");
+    }
 }
 
 fn save_import(path: &Path, catalog: &mut Catalog, managed: bool) -> Result<(), &'static str> {

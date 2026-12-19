@@ -105,7 +105,11 @@ impl Catalog {
         }
     }
 
-    pub fn discover(file: &Path, name: String, base_url: Option<String>) -> Result<(Self, usize)> {
+    pub fn discover(
+        file: &Path,
+        name: String,
+        base_url: Option<String>,
+    ) -> Result<(Self, usize, Option<usize>)> {
         Self::scan(file, name, base_url, &BTreeSet::new())
     }
 
@@ -114,7 +118,7 @@ impl Catalog {
         name: String,
         base_url: Option<String>,
         existing: &BTreeSet<&str>,
-    ) -> Result<(Self, usize)> {
+    ) -> Result<(Self, usize, Option<usize>)> {
         if !valid_name(&name) {
             return Err("Invalid API name");
         }
@@ -122,7 +126,7 @@ impl Catalog {
         let mut tools = BTreeMap::new();
         let mut bases = BTreeSet::new();
         let args = ApiSpec::from_catalog(spec.clone(), vec![], base_url.clone(), None, None, None);
-        let (operations, skipped) = import::discover(&doc, &args, existing)?;
+        let (operations, skipped, requests) = import::discover(&doc, &args, existing)?;
         for op in operations {
             let id = op.name;
             bases.insert(op.base.to_string());
@@ -156,6 +160,7 @@ impl Catalog {
                 profiles: BTreeMap::new(),
             },
             skipped,
+            requests,
         ))
     }
 
@@ -185,7 +190,7 @@ impl Catalog {
     pub fn update(&mut self, path: &Path) -> Result<Vec<String>> {
         let source = path.parent().unwrap_or(Path::new("")).join(&self.spec);
         let existing = self.tools.keys().map(String::as_str).collect();
-        let (mut discovered, _) = Self::scan(
+        let (mut discovered, _, _) = Self::scan(
             &source,
             self.name.clone(),
             self.connection.url.clone(),

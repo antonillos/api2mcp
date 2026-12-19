@@ -409,3 +409,87 @@ fn postman_partial_import_reports_skipped_requests_even_with_allow() {
         assert!(config["tools"]["privateTopics"].is_null());
     }
 }
+
+#[test]
+fn postman_shortens_new_ids_and_keeps_legacy_catalog_ids() {
+    let temp = tempfile::tempdir().unwrap();
+    let definition = temp.path().join("collection.json");
+    let catalog = temp.path().join("catalog.yaml");
+    let long = "List-all-of-the-distinct-topic-identifiers-and-their-display-names";
+    collection(
+        &definition,
+        "https://example.test",
+        json!([
+            {"name":long,"request":{"method":"GET","url":"{{baseUrl}}/topics"}},
+            {"name":"List names.","request":{"method":"GET","url":"{{baseUrl}}/names"}},
+            {"name":"List names","request":{"method":"GET","url":"{{baseUrl}}/other"}},
+            {"name":"List codes.","request":{"method":"GET","url":"{{baseUrl}}/codes"}},
+            {"name":"...","request":{"method":"GET","url":"{{baseUrl}}/fallback"}}
+        ]),
+    );
+    let imported = api2mcp()
+        .arg("import")
+        .arg(&definition)
+        .args(["--name", "topics", "--allow", "List-codes", "--output"])
+        .arg(&catalog)
+        .output()
+        .unwrap();
+    assert!(imported.status.success(), "{imported:?}");
+    assert!(
+        String::from_utf8_lossy(&imported.stdout)
+            .contains("Discovered 5 operations from 5 Postman requests")
+    );
+    let saved = std::fs::read_to_string(&catalog).unwrap();
+    let config: Value = serde_yaml_ng::from_str(&saved).unwrap();
+    let tools = config["tools"].as_object().unwrap();
+    assert_eq!(tools.len(), 5);
+    assert!(tools.keys().all(|id| id.len() <= 48 && !id.ends_with('.')));
+    assert!(tools.keys().any(|id| id.starts_with("operation-")));
+    assert!(tools.contains_key("List-names"));
+    let collision_id = tools
+        .keys()
+        .find(|id| id.starts_with("List-names-"))
+        .unwrap();
+    assert!(!tools.contains_key(long));
+    assert!(
+        tools
+            .iter()
+            .any(|(id, rule)| id.len() == 48 && rule["path"] == "/topics")
+    );
+    let legacy = saved.replace("List-codes:", "List-codes.:");
+    std::fs::write(&catalog, &legacy).unwrap();
+    let validated = api2mcp()
+        .args(["validate", "--config"])
+        .arg(&catalog)
+        .output()
+        .unwrap();
+    assert!(validated.status.success(), "{validated:?}");
+    let updated = api2mcp()
+        .args(["update", "--config"])
+        .arg(&catalog)
+        .output()
+        .unwrap();
+    assert!(updated.status.success(), "{updated:?}");
+    assert_eq!(std::fs::read_to_string(&catalog).unwrap(), legacy);
+
+    collection(
+        &definition,
+        "https://example.test",
+        json!([
+            {"name":long,"request":{"method":"GET","url":"{{baseUrl}}/topics"}},
+            {"name":"List names.","request":{"method":"GET","url":"{{baseUrl}}/names"}},
+            {"name":"List codes.","request":{"method":"GET","url":"{{baseUrl}}/codes"}},
+            {"name":"...","request":{"method":"GET","url":"{{baseUrl}}/fallback"}}
+        ]),
+    );
+    let updated = api2mcp()
+        .args(["update", "--config"])
+        .arg(&catalog)
+        .output()
+        .unwrap();
+    assert!(updated.status.success(), "{updated:?}");
+    let saved = std::fs::read_to_string(&catalog).unwrap();
+    let config: Value = serde_yaml_ng::from_str(&saved).unwrap();
+    assert_eq!(config["tools"][collision_id]["path"], "/names");
+    assert!(config["tools"]["List-names"].is_null());
+}

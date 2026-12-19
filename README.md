@@ -95,7 +95,7 @@ profiles:
   reader: [getPet]
 ```
 
-Only the bearer environment reference shown above is supported in headers. Use `keychain` and `account` under `connection` for macOS Keychain. Authenticated catalogs require an explicit HTTPS URL. Validation resolves credentials locally without making an API request.
+For `serve --config`, set the REST bearer credential with `connection.headers.Authorization` as shown above. Put the token in the server process environment as `USER_TOKEN`. The direct-definition `--token-env` flag does not apply to a catalog. Use `keychain` and `account` under `connection` for macOS Keychain. Authenticated catalogs require an explicit HTTPS URL. Validation resolves credentials locally without making an API request.
 
 When profiles exist, pass `--profile reader` to both `validate` and `serve`. Each server instance exposes the intersection of enabled tools and its profile. Use separate instances and MCP tokens for distinct audiences. A client cannot switch profiles. Unknown profiles, empty selections and changes to a selected method or path block startup. Use update to review API changes. Tool IDs in a single catalog are unprefixed.
 
@@ -135,7 +135,7 @@ target/debug/api2mcp examples/collection.json --allow health
 
 Each command starts a separate server and waits for newline-delimited JSON-RPC on stdin. For an MCP client, set the command to the absolute binary path and supply the remaining arguments individually, using an absolute definition path. Repeat `--allow` for each additional tool. Missing and ambiguous names stop startup. Use names of 1–128 ASCII letters, digits, dots, underscores or hyphens.
 
-After initialization, call `getPet` with `{"id":"42","fields":"name age"}` to request `GET /v1/pets/42?fields=name+age`. Requests time out after 30 seconds. Redirects are disabled. Non-success responses produce a generic tool error. Responses must be UTF-8 and at most 1 MiB.
+After initialization, call `getPet` with `{"id":"42","fields":"name age"}` to request `GET /v1/pets/42?fields=name+age`. Requests time out after 30 seconds. Redirects are disabled. Non-success responses produce a tool error. A `401` advises checking the REST credential. If the token expired, renew it in the server environment and restart the MCP server or the client that launches it. Responses must be UTF-8 and at most 1 MiB.
 
 ## Multiple APIs
 
@@ -204,6 +204,8 @@ Add this to your OpenCode v2 configuration, replacing the example hostname with 
 }
 ```
 
+If the OpenCode Code Mode bridge cannot present confirmation forms, launch the API2MCP server with `API2MCP_CONFIRMATION=structured`. For a local OpenCode registration, set the variable in the environment of the server command. For the remote registration above, set it in the server process on the proxy host. The client must show the pending confirmation and forward the user's decision as described above.
+
 OpenCode expands the environment reference. All clients with this token can invoke every allowed tool. The server does not forward the incoming Authorization header to REST APIs. Configure a separate credential for outgoing requests if needed.
 
 ## Input subset
@@ -214,7 +216,7 @@ OpenCode expands the environment reference. All clients with this token can invo
 
 ### Postman Collection v2.1.0
 
-Use the collection schema URL in [the example](examples/collection.json). Import a local export with `api2mcp import collection.json --name information`. Review the generated IDs with `api2mcp list --config information.yaml` before selecting tools.
+Use the collection schema URL in [the example](examples/collection.json). Before importing, confirm which deployment and base URL you intend to use. The collection's `baseUrl` may refer to another environment. Import the local export with `api2mcp import collection.json --name information --base-url https://api.example.com`, replacing the example URL with the reviewed destination. Review the generated IDs with `api2mcp list --config information.yaml` before selecting tools.
 
 | Feature | Behavior |
 | --- | --- |
@@ -223,12 +225,12 @@ Use the collection schema URL in [the example](examples/collection.json). Import
 | Query | Simple string parameters. Repeated keys accept an array of strings and send one query pair per value. Enabled example values are exposed as schema defaults and sent when omitted. Callers can override them. Remove sensitive examples before import. |
 | Headers | Literal `Accept`, `Accept-Language`, `Content-Type` and `X-ITX-User-Action` are forwarded. Other enabled headers cause the request to be skipped. Configure authentication separately. |
 | Body | For raw JSON with `options.raw.language` set to `json`, provide the required `body` argument. Saved bodies are never replayed. |
-| Names | Unique valid IDs stay intact. Spaces become hyphens, so `List Topics` becomes `List-Topics`. Duplicate IDs use their folder path, such as `Admin.topics`. Remaining collisions abort import. |
+| Names | New imports turn spaces into hyphens, trim trailing punctuation and limit generated IDs to 48 characters. Duplicate IDs use their folder path, such as `Admin.topics`. When an ID is shortened or normalizes to the same name as another tool, an identifying suffix keeps the names distinct. Existing catalog IDs are preserved during validation, serving and updates. |
 | Scripts | Pre-request scripts and tests never run. Saved examples and inherited auth are ignored. |
 
 When importing, `--allow topics` first matches the exact tool ID. If it is absent, it can select a unique GET path such as `/topics`. The catalog records the generated ID. Use that ID for subsequent configuration and MCP calls. For same-folder duplicates, the importer uses the folder, HTTP method and path to distinguish the requests.
 
-Import prints the number of discovered, imported and skipped requests. Exit code 0 indicates a complete import. Exit code 3 means the catalog was written with some requests skipped, even without `--allow`. A fatal error such as no supported operations or an unknown selection returns 1 and leaves the destination untouched.
+For Postman, import reports the number of source requests separately from the operation summary. Exit code 0 indicates a complete import. Exit code 3 means the catalog was written with some requests skipped, even without `--allow`. A fatal error such as no supported operations or an unknown selection returns 1 and leaves the destination untouched.
 
 For a private collection, follow the [testing runbook](TESTING_RUNBOOK.md) to choose `.api2mcp` storage and inspect the resulting catalog before sending HTTP requests.
 
