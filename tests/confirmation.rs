@@ -64,7 +64,9 @@ fn delete_pet(answer: Option<Value>, approved: bool) {
     }
     if use_structured_confirmation {
         let reply = read_message(&mut output);
-        let confirmation = &reply["result"]["structuredContent"]["confirmation"];
+        let pending = &reply["result"]["structuredContent"];
+        assert_eq!(pending.get("elapsed_ms"), Some(&Value::Null));
+        let confirmation = &pending["confirmation"];
         assert_eq!(confirmation["tool"], "confirm_request");
         assert!(confirmation["token"].is_string());
         assert_no_request(&listener);
@@ -96,10 +98,15 @@ fn delete_pet(answer: Option<Value>, approved: bool) {
     assert_eq!(result["isError"], !approved, "{reply}");
     assert_eq!(result["structuredContent"]["ok"], approved, "{reply}");
     if let Some(worker) = worker {
+        assert!(result["structuredContent"]["elapsed_ms"].as_u64().is_some());
         worker.join().unwrap();
         assert_eq!(result["structuredContent"]["status"], 200);
         assert_eq!(result["structuredContent"]["data"], json!({"deleted":42}));
     } else {
+        assert_eq!(
+            result["structuredContent"].get("elapsed_ms"),
+            Some(&Value::Null)
+        );
         assert_no_request(&listener);
     }
 }

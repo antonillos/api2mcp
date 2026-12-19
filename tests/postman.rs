@@ -88,11 +88,11 @@ fn call(input: &mut dyn Write, id: u64, name: &str, arguments: Value) {
 fn assert_ok(output: &mut dyn BufRead, id: u64) {
     let reply = read_message(output);
     assert_eq!(reply["id"], id, "{reply}");
-    assert_eq!(
-        reply["result"]["structuredContent"],
-        json!({"ok":true,"status":200,"data":"ok"}),
-        "{reply}"
-    );
+    let result = &reply["result"]["structuredContent"];
+    assert_eq!(result["ok"], true, "{reply}");
+    assert_eq!(result["status"], 200, "{reply}");
+    assert_eq!(result["data"], "ok", "{reply}");
+    assert!(result["elapsed_ms"].as_u64().is_some(), "{reply}");
 }
 
 fn capture_request(

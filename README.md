@@ -188,13 +188,13 @@ Each entry needs a unique name (ASCII letters, digits, underscores or hyphens), 
 Tools advertise an output schema. Read `structuredContent` for the result. The SDK also returns a JSON text representation.
 
 ```json
-{"ok":true,"status":200,"data":{"id":"42","name":"Milo"}}
+{"ok":true,"status":200,"elapsed_ms":42,"data":{"id":"42","name":"Milo"}}
 ```
 
-JSON responses are decoded, plain text is a string and an empty response becomes null. Errors set `isError` and include a message. The status is null when no HTTP status is available.
+JSON responses are decoded, plain text is a string and an empty response becomes null. Errors set `isError` and include a message. The status is null when no HTTP status is available. The `elapsed_ms` field reports whole milliseconds from the start of the REST attempt through response processing, including HTTP and transport errors. Pending confirmations and failures before the HTTP attempt report null. Time spent waiting for confirmation is excluded.
 
 ```json
-{"ok":false,"status":null,"error":"Request not confirmed"}
+{"ok":false,"status":null,"elapsed_ms":null,"error":"Request not confirmed"}
 ```
 
 GET runs immediately with the default policy (auto). Set confirmation to required to prompt for GET as well. POST, PUT, PATCH and DELETE require confirmation for each call. If the client supports MCP form elicitation, review the tool, method and destination path and confirm within 60 seconds. Declining or dismissing the form prevents the HTTP request.

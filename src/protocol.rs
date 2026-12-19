@@ -26,8 +26,14 @@ struct Approval {
 }
 rmcp::elicit_safe!(Approval);
 
-fn failure(error: &str, status: Option<u16>) -> CallToolResult {
-    CallToolResult::structured_error(json!({"ok":false,"status":status,"error":error}))
+fn failure(error: &str) -> CallToolResult {
+    error_result(error, None, None)
+}
+
+fn error_result(error: &str, status: Option<u16>, elapsed_ms: Option<u64>) -> CallToolResult {
+    CallToolResult::structured_error(
+        json!({"ok":false,"status":status,"elapsed_ms":elapsed_ms,"error":error}),
+    )
 }
 use std::{
     collections::HashMap,
@@ -74,6 +80,7 @@ impl Api {
         let result = CallToolResult::structured(json!({
             "ok": false,
             "status": null,
+            "elapsed_ms": null,
             "confirmation": {
                 "message": confirmation_prompt(&self.0.tools[operation], &request),
                 "tool": self.2,
@@ -94,7 +101,7 @@ impl Api {
 
     async fn resolve(&self, arguments: Value) -> CallToolResult {
         let Ok(answer) = serde_json::from_value::<ConfirmationAnswer>(arguments) else {
-            return failure("Invalid confirmation arguments", None);
+            return failure("Invalid confirmation arguments");
         };
         let entry = self
             .1
@@ -103,13 +110,21 @@ impl Api {
             .and_then(|mut pending| pending.remove(&answer.token));
         let Some(entry) = entry.filter(|entry| answer.confirm && entry.expires > Instant::now())
         else {
-            return failure("Request not confirmed", None);
+            return failure("Request not confirmed");
         };
-        tool_response(
-            self.0
-                .execute(&self.0.tools[entry.operation], entry.request)
-                .await,
-        )
+        self.execute(&self.0.tools[entry.operation], entry.request)
+            .await
+    }
+
+    async fn execute(
+        &self,
+        op: &crate::import::Operation,
+        request: reqwest::Request,
+    ) -> CallToolResult {
+        let start = Instant::now();
+        let result = self.0.execute(op, request).await;
+        let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        tool_response(result, elapsed_ms)
     }
 }
 
@@ -157,43 +172,28 @@ impl ServerHandler for Api {
                     format!("{} {}", op.method, op.path),
                     Arc::new(op.schema.as_object().unwrap().clone()),
                 );
-                tool.output_schema = Some(Arc::new(serde_json::Map::from_iter([
-                    ("type".into(), json!("object")),
-                    ("required".into(), json!(["ok", "status"])),
-                    (
-                        "properties".into(),
-                        json!({
-                            "ok":{"type":"boolean"},
-                            "status":{"type":["integer","null"]},
-                            "data":{},
-                            "error":{"type":"string"},
-                            "confirmation":{
-                                "type":"object",
-                                "required":["message","tool","token","expiresInSeconds"],
-                                "properties":{
-                                    "message":{"type":"string"},
-                                    "tool":{"type":"string"},
-                                    "token":{"type":"string"},
-                                    "expiresInSeconds":{"type":"integer"}
-                                }
-                            }
-                        }),
-                    ),
-                ])));
+                tool.output_schema = Some(output_schema());
                 tool
             })
             .collect();
         if self.0.tools.iter().any(|op| op.confirm) {
-            tools.push(Tool::new(
+            let mut confirmation = Tool::new(
                 self.2.clone(),
                 "Resolve a pending REST request. Ask the user first and pass their explicit decision.",
-                Arc::new(json!({
-                    "type":"object",
-                    "required":["token","confirm"],
-                    "additionalProperties":false,
-                    "properties":{"token":{"type":"string"},"confirm":{"type":"boolean"}}
-                }).as_object().unwrap().clone()),
-            ));
+                Arc::new(
+                    json!({
+                        "type":"object",
+                        "required":["token","confirm"],
+                        "additionalProperties":false,
+                        "properties":{"token":{"type":"string"},"confirm":{"type":"boolean"}}
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                ),
+            );
+            confirmation.output_schema = Some(output_schema());
+            tools.push(confirmation);
         }
         Ok(ListToolsResult::with_all_items(tools))
     }
@@ -216,12 +216,12 @@ impl ServerHandler for Api {
         let op = &self.0.tools[operation];
         let request = match self.0.prepare(op, &args) {
             Ok(request) => request,
-            Err(error) => return Ok(failure(error, None).into()),
+            Err(error) => return Ok(failure(error).into()),
         };
         if op.confirm && self.3 {
             return Ok(self
                 .pending(operation, request)
-                .unwrap_or_else(|error| failure(error, None))
+                .unwrap_or_else(failure)
                 .into());
         }
         if op.confirm {
@@ -235,27 +235,62 @@ impl ServerHandler for Api {
                 Err(rmcp::service::ElicitationError::CapabilityNotSupported) => {
                     return Ok(self
                         .pending(operation, request)
-                        .unwrap_or_else(|error| failure(error, None))
+                        .unwrap_or_else(failure)
                         .into());
                 }
-                _ => return Ok(failure("Request not confirmed", None).into()),
+                _ => return Ok(failure("Request not confirmed").into()),
             }
         }
-        Ok(tool_response(self.0.execute(op, request).await).into())
+        Ok(self.execute(op, request).await.into())
     }
 }
 
-fn tool_response(result: Result<(reqwest::StatusCode, Value), &'static str>) -> CallToolResult {
+fn output_schema() -> Arc<serde_json::Map<String, Value>> {
+    Arc::new(serde_json::Map::from_iter([
+        ("type".into(), json!("object")),
+        ("required".into(), json!(["ok", "status", "elapsed_ms"])),
+        (
+            "properties".into(),
+            json!({
+                "ok":{"type":"boolean"},
+                "status":{"type":["integer","null"]},
+                "elapsed_ms":{"type":["integer","null"],"minimum":0},
+                "data":{},
+                "error":{"type":"string"},
+                "confirmation":{
+                    "type":"object",
+                    "required":["message","tool","token","expiresInSeconds"],
+                    "properties":{
+                        "message":{"type":"string"},
+                        "tool":{"type":"string"},
+                        "token":{"type":"string"},
+                        "expiresInSeconds":{"type":"integer"}
+                    }
+                }
+            }),
+        ),
+    ]))
+}
+
+fn tool_response(
+    result: Result<(reqwest::StatusCode, Value), &'static str>,
+    elapsed_ms: u64,
+) -> CallToolResult {
     match result {
-        Ok((status, data)) if status.is_success() => {
-            CallToolResult::structured(json!({"ok":true,"status":status.as_u16(),"data":data}))
-        }
-        Ok((StatusCode::UNAUTHORIZED, _)) => failure(
+        Ok((status, data)) if status.is_success() => CallToolResult::structured(
+            json!({"ok":true,"status":status.as_u16(),"elapsed_ms":elapsed_ms,"data":data}),
+        ),
+        Ok((StatusCode::UNAUTHORIZED, _)) => error_result(
             "API returned 401 Unauthorized. If your token has expired, renew it and restart the api2mcp server (or restart its MCP client).",
             Some(StatusCode::UNAUTHORIZED.as_u16()),
+            Some(elapsed_ms),
         ),
-        Ok((status, _)) => failure("API returned a non-success status", Some(status.as_u16())),
-        Err(error) => failure(error, None),
+        Ok((status, _)) => error_result(
+            "API returned a non-success status",
+            Some(status.as_u16()),
+            Some(elapsed_ms),
+        ),
+        Err(error) => error_result(error, None, Some(elapsed_ms)),
     }
 }
 

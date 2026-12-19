@@ -78,8 +78,37 @@ fn sends_encoded_request() {
         &base,
         json!({"id":"a/b","fields":"name age"}),
     );
-    assert_eq!(replies[3]["result"]["structuredContent"]["data"], "cat");
+    let result = &replies[3]["result"]["structuredContent"];
+    assert_eq!(result["data"], "cat");
+    assert!(result["elapsed_ms"].as_u64().is_some());
+    let schema = &replies[1]["result"]["tools"][0]["outputSchema"];
+    assert!(
+        schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("elapsed_ms"))
+    );
+    assert_eq!(
+        schema["properties"]["elapsed_ms"]["type"],
+        json!(["integer", "null"])
+    );
     worker.join().unwrap();
+}
+
+#[test]
+fn transport_failure_reports_elapsed_time() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let worker = std::thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        drop(socket);
+    });
+    let replies = session("examples/pets.yaml", "getPet", &base, json!({"id":"42"}));
+    worker.join().unwrap();
+    let result = &replies[3]["result"]["structuredContent"];
+    assert_eq!(result["status"], Value::Null);
+    assert_eq!(result["error"], "HTTP request failed");
+    assert!(result["elapsed_ms"].as_u64().is_some());
 }
 
 #[test]
@@ -93,6 +122,10 @@ fn rejects_missing_path() {
     assert_eq!(
         replies[3]["result"]["structuredContent"]["error"],
         "Missing path value"
+    );
+    assert_eq!(
+        replies[3]["result"]["structuredContent"].get("elapsed_ms"),
+        Some(&Value::Null)
     );
 }
 
