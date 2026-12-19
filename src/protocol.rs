@@ -132,7 +132,14 @@ fn confirmation_prompt(op: &crate::import::Operation, request: &reqwest::Request
 
 impl ServerHandler for Api {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        let mut config = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
+        let icon_data = include_str!("icon-96.base64").trim_end();
+        config.server_info.icons = Some(vec![
+            Icon::new(format!("data:image/png;base64,{icon_data}"))
+                .with_mime_type("image/png")
+                .with_sizes(vec!["96x96".to_owned()]),
+        ]);
+        config
     }
 
     async fn list_tools(

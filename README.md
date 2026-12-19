@@ -1,5 +1,7 @@
 # api2mcp
 
+<img src="api2mcp-icon.png" alt="api2mcp icon" width="96">
+
 Run selected REST operations as MCP tools over stdio or Streamable HTTP using the Rust MCP SDK (rmcp). Use trusted definitions and review the selected operations, destination and response data before connecting a client.
 
 ## Install from source
@@ -37,7 +39,7 @@ api2mcp agent install opencode \
 
 Merge the printed server entry into `mcp.servers` for OpenCode v2. For Codex, add the printed TOML table to your configuration. Choose a name that is unused in the client. Close the client before editing its configuration to reduce the chance of concurrent changes.
 
-After creating the configuration or merging a printed registration, restart the client or start a new session to load the registration.
+After creating the configuration or merging a printed registration, restart the client or start a new session to load the registration. api2mcp advertises its icon in the MCP initialization response for clients that display server icons.
 
 ## Create a tool catalog
 
