@@ -105,7 +105,7 @@ impl Selection<'_> {
     fn add(
         &mut self,
         name: &str,
-        diagnostic_id: Option<&str>,
+        locator: std::fmt::Arguments<'_>,
         parse: impl FnOnce() -> Result<Operation>,
     ) -> Result<()> {
         if !self.seen.insert(name.to_owned()) {
@@ -115,10 +115,7 @@ impl Selection<'_> {
             Ok(op) => self.operations.push(op),
             Err(reason) if self.allowed.is_none() && !self.existing.contains(name) => {
                 self.skipped += 1;
-                match diagnostic_id {
-                    Some(id) => eprintln!("Skipped operation {id:?}: {reason}"),
-                    None => eprintln!("Skipped operation: {reason}"),
-                }
+                eprintln!("Skipped operation {locator}: {reason}");
             }
             Err(reason) => return Err(reason),
         }
@@ -127,12 +124,13 @@ impl Selection<'_> {
 }
 
 fn openapi(doc: &Value, args: &ApiSpec, tools: &mut Selection) -> Result<()> {
-    for (path, item) in doc["paths"]
+    let paths = doc["paths"]
         .as_object()
-        .ok_or("Invalid OpenAPI paths: expected an object")?
-    {
+        .ok_or("Invalid OpenAPI paths: expected an object")?;
+    for (index, (path, item)) in paths.iter().enumerate() {
         // An unresolved Path Item cannot be classified by operation ID.
-        openapi_path(doc, args, tools, path, reference::resolve(doc, item)?)?;
+        let item = reference::resolve(doc, item)?;
+        openapi_path(doc, args, tools, path, item, index + 1)?;
     }
     Ok(())
 }
@@ -143,15 +141,18 @@ fn openapi_path(
     tools: &mut Selection,
     path: &str,
     item: &Value,
+    path_number: usize,
 ) -> Result<()> {
     for (method, spec) in item
         .as_object()
         .ok_or("Invalid OpenAPI Path Item: expected an object")?
     {
         if let Some(name) = selected_operation_id(tools, method, spec)? {
-            tools.add(name, None, || {
-                openapi_operation(doc, args, path, item, method, spec, name)
-            })?;
+            tools.add(
+                name,
+                format_args!("at path #{path_number} ({method})"),
+                || openapi_operation(doc, args, path, item, method, spec, name),
+            )?;
         }
     }
     Ok(())

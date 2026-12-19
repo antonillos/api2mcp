@@ -199,37 +199,52 @@ paths: {/a: {get: {operationId: []}}}
     ] {
         let file = dir.path().join(format!("bad.{extension}"));
         fs::write(&file, source).unwrap();
-        let output = import(&file, &catalog);
-        assert!(!output.status.success());
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(stderr.contains(expected), "{stderr}");
-        assert_eq!(
-            stderr.contains(" at line ") && stderr.contains(", column "),
-            positioned,
-            "{stderr}"
-        );
-        assert!(!stderr.contains("SECRET_VALUE"), "{stderr}");
+        let mut outputs = vec![import(&file, &catalog)];
+        if positioned {
+            outputs.push(
+                Command::new(env!("CARGO_BIN_EXE_api2mcp"))
+                    .arg("serve")
+                    .arg(&file)
+                    .args(["--allow", "listWidgets"])
+                    .output()
+                    .unwrap(),
+            );
+        }
+        for output in outputs {
+            assert!(!output.status.success());
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(stderr.matches(expected).count(), 1, "{stderr}");
+            assert_eq!(stderr.lines().count(), 1, "{stderr}");
+            assert_eq!(
+                stderr.contains(" at line ") && stderr.contains(", column "),
+                positioned,
+                "{stderr}"
+            );
+            assert!(!stderr.contains("SECRET_VALUE"), "{stderr}");
+        }
         assert!(!catalog.exists());
     }
 }
 
 #[test]
-fn openapi_skipped_operation_does_not_echo_a_syntactically_valid_id() {
+fn openapi_skipped_operation_reports_only_a_safe_locator() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("skipped.json");
     let catalog = dir.path().join("catalog.json");
     let mut document: serde_json::Value =
         serde_json::from_str(include_str!("openapi-3.0.2.json")).unwrap();
-    document["paths"]["/widgets"]["head"] = serde_json::json!({"operationId": "SECRET_VALUE"});
+    document["paths"]["/SECRET_PATH"] =
+        serde_json::json!({"head": {"operationId": "SECRET_VALUE"}});
     fs::write(&file, document.to_string()).unwrap();
     let output = import(&file, &catalog);
     assert_eq!(output.status.code(), Some(3));
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        stderr.contains("Skipped operation: Unsupported method"),
+        stderr.contains("Skipped operation at path #1 (head): Unsupported method"),
         "{stderr}"
     );
     assert!(!stderr.contains("SECRET_VALUE"), "{stderr}");
+    assert!(!stderr.contains("SECRET_PATH"), "{stderr}");
     assert!(catalog.is_file());
 }
 

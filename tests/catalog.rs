@@ -186,6 +186,40 @@ fn validate_resolves_references_and_rejects_route_changes() {
     assert!(!validate(&doc));
 }
 
+#[cfg(unix)]
+#[test]
+fn non_unicode_token_is_present_but_unusable() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let catalog = Catalog::import("examples/pets.yaml");
+    catalog.run("configure", &["--allow", "getPet"]);
+    let mut doc = catalog.read();
+    doc["connection"]["url"] = json!("https://pets.example");
+    fs::write(&catalog.0, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+    let token = OsStr::from_bytes(b"non-unicode-secret\xff");
+    let output = catalog
+        .command("configure")
+        .args(["--token-env", "P2_NON_UNICODE"])
+        .env("P2_NON_UNICODE", token)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Token environment variable P2_NON_UNICODE: available"));
+    assert!(!stdout.contains("non-unicode-secret"));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("non-unicode-secret"));
+
+    let output = catalog
+        .command("validate")
+        .env("P2_NON_UNICODE", token)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Token variable unavailable"));
+    assert!(!stderr.contains("non-unicode-secret"));
+}
+
 #[test]
 fn token_reference_is_secret_free_and_preserves_selection() {
     let catalog = Catalog::import("examples/pets.yaml");

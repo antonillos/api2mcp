@@ -70,10 +70,12 @@ pub enum Command {
     Serve(Args),
 }
 
-pub fn run(command: Command) -> Result<ExitCode, &'static str> {
+pub fn run(command: Command) -> Result<ExitCode, String> {
     let success = |()| ExitCode::SUCCESS;
     match command {
-        other @ (Command::Agent { .. } | Command::Serve(_)) => run_agent(other),
+        other @ (Command::Agent { .. } | Command::Serve(_)) => {
+            run_agent(other).map_err(String::from)
+        }
         Command::Import {
             file,
             name,
@@ -90,14 +92,16 @@ pub fn run(command: Command) -> Result<ExitCode, &'static str> {
             token_env.as_deref(),
         ),
         Command::Update { config, dry_run } => update(&config, dry_run).map(success),
-        Command::List { config } => list_catalog(&config).map(success),
+        Command::List { config } => list_catalog(&config).map(success).map_err(String::from),
         Command::Configure {
             config,
             allow,
             none,
             token_env,
             replace_auth,
-        } => configure(&config, allow, none, token_env.as_deref(), replace_auth).map(success),
+        } => configure(&config, allow, none, token_env.as_deref(), replace_auth)
+            .map(success)
+            .map_err(String::from),
         Command::Validate { config, profile } => validate(config, profile).map(success),
     }
 }
@@ -116,14 +120,14 @@ fn import(
     base_url: Option<String>,
     allow: &[String],
     token_env: Option<&str>,
-) -> Result<ExitCode, &'static str> {
+) -> Result<ExitCode, String> {
     let managed = destination.is_managed();
     let path = destination.path(&name)?;
     let (mut catalog, skipped, requests) = Catalog::discover(file, name, base_url)?;
     let count = catalog.tools.len();
     report_import(count, skipped, requests);
     if count == 0 {
-        return Err("No supported operations found");
+        return Err("No supported operations found".into());
     }
     prepare_import(&mut catalog, allow, token_env)?;
     save_import(&path, &mut catalog, managed)?;
@@ -160,7 +164,7 @@ fn save_import(path: &Path, catalog: &mut Catalog, managed: bool) -> Result<(), 
     save_selection(path, catalog, true)
 }
 
-fn update(config: &Path, dry_run: bool) -> Result<(), &'static str> {
+fn update(config: &Path, dry_run: bool) -> Result<(), String> {
     let mut catalog = Catalog::read(config)?;
     let changes = catalog.update(config)?;
     if changes.is_empty() {
@@ -232,7 +236,7 @@ fn configure_selection(
 }
 
 fn report_token_availability(name: &str) {
-    let status = if std::env::var(name).is_ok() {
+    let status = if std::env::var_os(name).is_some() {
         "available"
     } else {
         "unavailable"
@@ -248,7 +252,7 @@ fn save_selection(config: &Path, catalog: &Catalog, create: bool) -> Result<(), 
     Ok(())
 }
 
-fn validate(config: PathBuf, profile: Option<String>) -> Result<(), &'static str> {
+fn validate(config: PathBuf, profile: Option<String>) -> Result<(), String> {
     let tools = config::load(&Args {
         config: Some(config),
         profile,

@@ -54,7 +54,7 @@ fn bearer_header(token: &str) -> Result<HeaderValue, &'static str> {
     Ok(value)
 }
 
-pub fn load(args: &Args) -> Result<Vec<import::Operation>, &'static str> {
+pub fn load(args: &Args) -> Result<Vec<import::Operation>, String> {
     let Some(path) = &args.config else {
         return ApiSpec::from_catalog(
             args.file.clone().ok_or("Missing definition")?,
@@ -69,7 +69,7 @@ pub fn load(args: &Args) -> Result<Vec<import::Operation>, &'static str> {
     load_file(path, args.profile.as_deref())
 }
 
-fn load_file(path: &Path, profile: Option<&str>) -> Result<Vec<import::Operation>, &'static str> {
+fn load_file(path: &Path, profile: Option<&str>) -> Result<Vec<import::Operation>, String> {
     let bytes = std::fs::read(path).map_err(config_read_error)?;
     let doc: serde_json::Value =
         serde_yaml_ng::from_slice(&bytes).map_err(|_| "Invalid API configuration")?;
@@ -77,7 +77,7 @@ fn load_file(path: &Path, profile: Option<&str>) -> Result<Vec<import::Operation
         return crate::catalog::Catalog::parse(&bytes)?.operations(path, profile);
     }
     if profile.is_some() {
-        return Err("Profiles require a tool catalog");
+        return Err("Profiles require a tool catalog".into());
     }
     let config: Config =
         serde_yaml_ng::from_slice(&bytes).map_err(|_| "Invalid API configuration")?;
@@ -97,15 +97,15 @@ fn config_read_error(error: std::io::Error) -> &'static str {
 }
 
 impl Config {
-    fn operations(&self, directory: &Path) -> Result<Vec<import::Operation>, &'static str> {
+    fn operations(&self, directory: &Path) -> Result<Vec<import::Operation>, String> {
         if self.apis.is_empty() {
-            return Err("Expected at least one API");
+            return Err("Expected at least one API".into());
         }
         let mut names = HashSet::new();
         let mut tools = Vec::new();
         for spec in &self.apis {
             if !spec.valid_name() || !names.insert(spec.name.as_str()) {
-                return Err("Invalid or duplicate API name");
+                return Err("Invalid or duplicate API name".into());
             }
             tools.extend(spec.qualified_operations(directory)?);
         }
@@ -141,15 +141,12 @@ impl ApiSpec {
                 .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
     }
 
-    fn qualified_operations(
-        &self,
-        directory: &Path,
-    ) -> Result<Vec<import::Operation>, &'static str> {
+    fn qualified_operations(&self, directory: &Path) -> Result<Vec<import::Operation>, String> {
         let mut operations = self.operations(directory)?;
         for op in &mut operations {
             op.name = format!("{}.{}", self.name, op.name);
             if op.name.len() > 128 {
-                return Err("Qualified tool name exceeds 128 characters");
+                return Err("Qualified tool name exceeds 128 characters".into());
             }
         }
         Ok(operations)
@@ -195,15 +192,15 @@ impl ApiSpec {
         Ok(())
     }
 
-    fn read_definition(&self, directory: &Path) -> Result<serde_json::Value, &'static str> {
+    fn read_definition(&self, directory: &Path) -> Result<serde_json::Value, String> {
         let path = directory.join(&self.file);
         let data = std::fs::read(&path).map_err(|_| "Cannot read definition")?;
         import::parse_definition(&path, &data)
     }
 
-    pub fn operations(&self, directory: &Path) -> Result<Vec<import::Operation>, &'static str> {
+    pub fn operations(&self, directory: &Path) -> Result<Vec<import::Operation>, String> {
         if self.allow.is_empty() {
-            return Err("Expected at least one allowed operation");
+            return Err("Expected at least one allowed operation".into());
         }
         self.validate_references()?;
         let doc = self.read_definition(directory)?;

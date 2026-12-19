@@ -97,7 +97,7 @@ api2mcp import /absolute/path/to/definition.json --name monitoring --scope globa
 
 Choose one command. Project storage creates the catalog at `<project>/.api2mcp/catalogs/monitoring.yaml`. Global storage creates it at `$XDG_CONFIG_HOME/api2mcp/catalogs/monitoring.yaml` when `XDG_CONFIG_HOME` is absolute, or `$HOME/.config/api2mcp/catalogs/monitoring.yaml` otherwise. Pass the catalog's absolute path to `list`, `configure`, `validate`, `update`, `serve`, or `agent install`. Existing catalogs, including those under `~/.api2mcp/catalogs/`, continue to work at their existing paths. For a custom location, use `--output PATH` instead of `--scope`. Omitting both retains the original behavior and creates `NAME.yaml` in the current directory.
 
-The catalog refers to the source definition. You can point it at the original or import a reviewed copy under `definitions/NAME/` in the selected storage directory. Keep any relative references intact. Catalogs contain selection, profiles, confirmation rules, and connection settings. Keep credential values in environment variables or the macOS Keychain. Keep private definitions and catalogs out of Git in every project where you use project storage.
+The catalog refers to the source definition. You can point it at the original or import a reviewed copy under `definitions/NAME/` in the selected storage directory. Catalogs contain selection, profiles, confirmation rules, and connection settings. Keep credential values in environment variables or the macOS Keychain. Keep private definitions and catalogs out of Git in every project where you use project storage.
 
 ### REST destination and access profiles
 
@@ -238,7 +238,8 @@ OpenCode expands the environment reference. All clients with this token can invo
 
 - GET, POST, PUT, PATCH and DELETE. Tools can change remote data. Only enable operations you intend the client to execute.
 - OpenAPI 3.x JSON or YAML with explicit operationId. URL precedence is CLI override, then the first operation, path or document server. Use absolute HTTP(S) URLs without server variables. The override replaces the entire base including its path prefix.
-- Use whole-segment path placeholders and inline query parameters. Both take strings. The reserved argument `body` accepts arbitrary JSON for application/json request bodies. Schema validation, references, parameter overrides, header/cookie parameters and complex serialization are outside this subset.
+- Use whole-segment path placeholders and query parameters. Both take strings. The reserved argument `body` accepts arbitrary JSON for application/json request bodies. Path Items, Parameters and Request Bodies support same-document JSON Pointer `$ref` values. External `$ref` values are rejected when resolving these objects. Operation parameters override path parameters with the same name and location. Schema validation, header/cookie parameters and complex serialization are outside this subset.
+- Skipped OpenAPI operations are reported by HTTP method and one-based path number, with path keys ordered lexicographically.
 
 ### Postman Collection v2.1.0
 

@@ -1,8 +1,7 @@
-use super::Result;
 use serde_json::Value;
 use std::path::Path;
 
-pub(crate) fn parse_definition(path: &Path, bytes: &[u8]) -> Result<Value> {
+pub(crate) fn parse_definition(path: &Path, bytes: &[u8]) -> Result<Value, String> {
     if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
@@ -13,7 +12,11 @@ pub(crate) fn parse_definition(path: &Path, bytes: &[u8]) -> Result<Value> {
             } else {
                 "Invalid JSON syntax in definition"
             };
-            positioned(message, Some((error.line() as u64, error.column() as u64)))
+            let line = error.line();
+            positioned(
+                message,
+                (line != 0).then_some((line as u64, error.column() as u64)),
+            )
         });
     }
     serde_yaml_ng::from_slice(bytes).map_err(|error| {
@@ -22,12 +25,12 @@ pub(crate) fn parse_definition(path: &Path, bytes: &[u8]) -> Result<Value> {
     })
 }
 
-fn positioned(message: &'static str, position: Option<(u64, u64)>) -> &'static str {
+fn positioned(message: &'static str, position: Option<(u64, u64)>) -> String {
     // Do not render parser errors: they can include document values and source snippets.
-    if let Some((line, column)) = position {
-        eprintln!("{message} at line {line}, column {column}");
+    match position {
+        Some((line, column)) => format!("{message} at line {line}, column {column}"),
+        None => message.to_owned(),
     }
-    message
 }
 
 fn yaml_message(error: &serde_yaml_ng::Error) -> &'static str {

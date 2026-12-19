@@ -172,7 +172,7 @@ fn add_entry(
                 entry.item["name"].as_str().unwrap_or_default()
             );
         }
-        tools.add(id, Some(id), || {
+        tools.add(id, format_args!("{id:?}"), || {
             postman_request::parse(
                 id,
                 &entry.item["request"],

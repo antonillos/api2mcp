@@ -217,7 +217,7 @@ impl Server {
 }
 
 #[tokio::main]
-async fn main() -> Result<std::process::ExitCode, &'static str> {
+async fn main() -> Result<std::process::ExitCode, String> {
     let argv = command_arguments();
     let args = match Cli::parse_from(argv).command {
         catalog_cli::Command::Serve(args) => args,

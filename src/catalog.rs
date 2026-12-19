@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-type Result<T> = std::result::Result<T, &'static str>;
+type Result<T, E = &'static str> = std::result::Result<T, E>;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -120,7 +120,7 @@ pub(crate) fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
 }
 
-fn read_definition(file: &Path) -> Result<(PathBuf, Value)> {
+fn read_definition(file: &Path) -> Result<(PathBuf, Value), String> {
     let spec = file
         .canonicalize()
         .map_err(|_| "Cannot locate definition")?;
@@ -144,7 +144,7 @@ impl Catalog {
         file: &Path,
         name: String,
         base_url: Option<String>,
-    ) -> Result<(Self, usize, Option<usize>)> {
+    ) -> Result<(Self, usize, Option<usize>), String> {
         Self::scan(file, name, base_url, &BTreeSet::new())
     }
 
@@ -153,9 +153,9 @@ impl Catalog {
         name: String,
         base_url: Option<String>,
         existing: &BTreeSet<&str>,
-    ) -> Result<(Self, usize, Option<usize>)> {
+    ) -> Result<(Self, usize, Option<usize>), String> {
         if !valid_name(&name) {
-            return Err("Invalid API name");
+            return Err("Invalid API name".into());
         }
         let (spec, doc) = read_definition(file)?;
         let mut tools = BTreeMap::new();
@@ -248,7 +248,7 @@ impl Catalog {
         Ok(())
     }
 
-    pub fn update(&mut self, path: &Path) -> Result<Vec<String>> {
+    pub fn update(&mut self, path: &Path) -> Result<Vec<String>, String> {
         let source = path.parent().unwrap_or(Path::new("")).join(&self.spec);
         let existing = self.tools.keys().map(String::as_str).collect();
         let (mut discovered, _, _) = Self::scan(
@@ -258,7 +258,7 @@ impl Catalog {
             &existing,
         )?;
         if discovered.tools.is_empty() {
-            return Err("No supported operations found");
+            return Err("No supported operations found".into());
         }
         let mut changes = Vec::new();
         let mut revoked = BTreeSet::new();
@@ -386,13 +386,13 @@ impl Catalog {
         ))
     }
 
-    pub fn operations(&self, path: &Path, profile: Option<&str>) -> Result<Vec<Operation>> {
+    pub fn operations(&self, path: &Path, profile: Option<&str>) -> Result<Vec<Operation>, String> {
         let spec = self.api_spec(self.enabled_ids(profile)?)?;
         let mut ops = spec.operations(path.parent().unwrap_or(Path::new("")))?;
         for op in &mut ops {
             let rule = &self.tools[&op.name];
             if rule.method != op.method.as_str() || rule.path != op.path {
-                return Err("Operation changed since import");
+                return Err("Operation changed since import".into());
             }
             op.confirm |= matches!(rule.confirmation, Confirmation::Required);
         }
