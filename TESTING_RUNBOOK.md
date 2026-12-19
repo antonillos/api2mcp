@@ -80,15 +80,21 @@ Start the server using the generated catalog:
 api2mcp serve --config tests/collections/<api-name>.yaml
 ```
 
-For OpenCode, configure a local stdio server in `opencode.json`. Replace both absolute paths with paths on your machine. The client starts the process, so do not start a separate process for this configuration.
+For OpenCode v2, configure a local stdio server in `opencode.json`. Replace both absolute paths with paths on your machine. The client starts the process, so do not start a separate process for this configuration.
 
 ```json
 {
   "mcp": {
-    "api2mcp-test": {
-      "type": "local",
-      "command": ["/absolute/path/to/api2mcp", "serve", "--config", "/absolute/path/to/catalog.yaml"],
-      "enabled": true
+    "servers": {
+      "api2mcp-test": {
+        "type": "local",
+        "command": [
+          "/absolute/path/to/api2mcp",
+          "serve",
+          "--config",
+          "/absolute/path/to/catalog.yaml"
+        ]
+      }
     }
   }
 }

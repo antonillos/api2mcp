@@ -26,16 +26,16 @@ api2mcp agent install codex --config /absolute/path/to/catalog.yaml --name my-ap
 
 The catalog must already exist. The registration uses the current `api2mcp` executable with `serve --config` and the absolute catalog path. The default name is `api2mcp`. Each catalog supplies the REST destination and selected operations.
 
-OpenCode uses its version 1 configuration format by default. Pass `--opencode-version 2` for OpenCode v2. The command creates the user configuration atomically when the target file is absent. If the file exists or another process creates it first, the command refuses to replace it. An existing `opencode.jsonc` also requires a manual merge.
+OpenCode registration targets its v2 configuration format. The command creates the user configuration atomically when the target file is absent. If the file exists or another process creates it first, the command refuses to replace it. An existing `opencode.jsonc` also requires a manual merge.
 
 Use `--print` to generate the configuration without writing any files. For example, to prepare a registration for an existing OpenCode v2 configuration, run the following command.
 
 ```sh
-api2mcp agent install opencode --opencode-version 2 \
+api2mcp agent install opencode \
   --config /absolute/path/to/catalog.yaml --name my-api --print
 ```
 
-Merge the printed server entry into `mcp` for OpenCode v1 or `mcp.servers` for v2. For Codex, add the printed TOML table to your configuration. Choose a name that is unused in the client. Close the client before editing its configuration to reduce the chance of concurrent changes.
+Merge the printed server entry into `mcp.servers` for OpenCode v2. For Codex, add the printed TOML table to your configuration. Choose a name that is unused in the client. Close the client before editing its configuration to reduce the chance of concurrent changes.
 
 After creating the configuration or merging a printed registration, restart the client or start a new session to load the registration.
 
@@ -162,17 +162,19 @@ target/debug/api2mcp examples/pets.yaml --allow getPet --listen 127.0.0.1:8787 -
 
 Expose /mcp through an HTTPS reverse proxy to http://127.0.0.1:8787/mcp. Forward Authorization and set the upstream Host to 127.0.0.1:8787. The listener only accepts loopback addresses and rejects requests carrying an Origin header. Use a native client. Preserve Mcp-Session-Id and MCP-Protocol-Version, allow GET and POST, and disable buffering for server-sent events. Keep requests for a session on the same server instance.
 
-Add this to opencode.json, replacing the example hostname with your proxy hostname.
+Add this to your OpenCode v2 configuration, replacing the example hostname with your proxy hostname.
 
 ```json
 {
   "mcp": {
-    "api2mcp": {
-      "type": "remote",
-      "url": "https://mcp.example.com/mcp",
-      "oauth": false,
-      "headers": {
-        "Authorization": "Bearer {env:USER_TOKEN}"
+    "servers": {
+      "api2mcp": {
+        "type": "remote",
+        "url": "https://mcp.example.com/mcp",
+        "oauth": false,
+        "headers": {
+          "Authorization": "Bearer {env:USER_TOKEN}"
+        }
       }
     }
   }

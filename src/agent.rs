@@ -18,9 +18,6 @@ pub enum Action {
         /// Print registration without changing client configuration
         #[arg(long)]
         print: bool,
-        /// OpenCode configuration version (1 or 2)
-        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=2))]
-        opencode_version: u8,
     },
 }
 
@@ -36,13 +33,12 @@ pub fn run(action: Action) -> Result<(), &'static str> {
         config,
         name,
         print,
-        opencode_version,
     } = action;
     let catalog = validate_catalog(&name, config)?;
     let executable = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|_| "Cannot resolve executable")?;
-    let snippet = registration(client, &name, &executable, &catalog, opencode_version)?;
+    let snippet = registration(client, &name, &executable, &catalog)?;
     if print {
         println!("{snippet}");
         return Ok(());
@@ -90,7 +86,6 @@ fn registration(
     name: &str,
     executable: &Path,
     catalog: &Path,
-    opencode_version: u8,
 ) -> Result<String, &'static str> {
     let exe = executable.to_str().ok_or("Invalid executable path")?;
     let catalog = catalog.to_str().ok_or("Invalid catalog path")?;
@@ -104,11 +99,7 @@ fn registration(
                 return Err("OpenCode paths contain reserved template syntax");
             }
             let entry = serde_json::json!({name: {"type":"local", "command":[exe,"serve","--config",catalog]}});
-            let mcp = if opencode_version == 2 {
-                serde_json::json!({"servers":entry})
-            } else {
-                entry
-            };
+            let mcp = serde_json::json!({"servers":entry});
             serde_json::to_string_pretty(&serde_json::json!({"mcp":mcp}))
                 .map_err(|_| "Cannot serialize registration")
         }

@@ -58,7 +58,9 @@ fn print_does_not_create_client_configuration() {
         .unwrap();
     assert!(output.status.success());
     assert!(!dir.path().join("opencode").exists());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("serve"));
+    let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(doc["mcp"]["servers"]["api2mcp"]["type"], "local");
+    assert_eq!(doc["mcp"]["servers"]["api2mcp"]["command"][1], "serve");
 }
 
 #[test]
