@@ -67,9 +67,9 @@ api2mcp import /absolute/path/to/definition.json --name monitoring \
 api2mcp import /absolute/path/to/definition.json --name monitoring --scope global
 ```
 
-Choose one command. Project storage creates the catalog at `<project>/.api2mcp/catalogs/monitoring.yaml`. Global storage creates it at `$HOME/.api2mcp/catalogs/monitoring.yaml`. Pass the catalog's absolute path to `list`, `configure`, `validate`, `update`, `serve`, or `agent install`. Existing catalogs continue to work. For a custom location, use `--output PATH` instead of `--scope`. Omitting both retains the original behavior and creates `NAME.yaml` in the current directory.
+Choose one command. Project storage creates the catalog at `<project>/.api2mcp/catalogs/monitoring.yaml`. Global storage creates it at `$XDG_CONFIG_HOME/api2mcp/catalogs/monitoring.yaml` when `XDG_CONFIG_HOME` is absolute, or `$HOME/.config/api2mcp/catalogs/monitoring.yaml` otherwise. Pass the catalog's absolute path to `list`, `configure`, `validate`, `update`, `serve`, or `agent install`. Existing catalogs, including those under `~/.api2mcp/catalogs/`, continue to work at their existing paths. For a custom location, use `--output PATH` instead of `--scope`. Omitting both retains the original behavior and creates `NAME.yaml` in the current directory.
 
-The catalog refers to the source definition. You can point it at the original or import a reviewed copy under `.api2mcp/definitions/NAME/`. Keep any relative references intact. Catalogs contain selection, profiles, confirmation rules, and connection settings. Keep credential values in environment variables or the macOS Keychain. Keep private definitions and catalogs out of Git in every project where you use project storage.
+The catalog refers to the source definition. You can point it at the original or import a reviewed copy under `definitions/NAME/` in the selected storage directory. Keep any relative references intact. Catalogs contain selection, profiles, confirmation rules, and connection settings. Keep credential values in environment variables or the macOS Keychain. Keep private definitions and catalogs out of Git in every project where you use project storage.
 
 ### REST destination and access profiles
 

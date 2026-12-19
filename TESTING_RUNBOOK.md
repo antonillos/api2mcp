@@ -15,7 +15,7 @@ Wait for the API/collection path and intended environment. Do not assume a parti
 Before creating or copying any files, ask the user to choose one of the following in the agent's dialogue. Show the resolved absolute paths and offer cancellation.
 
 - **Project** keeps the files under `<absolute-project-root>/.api2mcp`.
-- **Global** keeps the files under `$HOME/.api2mcp` for the current user.
+- **Global** keeps the files under `$XDG_CONFIG_HOME/api2mcp` when `XDG_CONFIG_HOME` is absolute, or `$HOME/.config/api2mcp` otherwise.
 
 Wait for the choice. If the user cancels, end the setup without writing anything. This choice is made in the agent before starting the MCP server.
 
@@ -23,7 +23,7 @@ Wait for the choice. If the user cancels, end the setup without writing anything
 
 - Use a test or staging API host approved for testing.
 - Keep collection exports, generated catalogs, credentials, and sensitive responses out of Git and reports.
-- Keep private copies under the chosen `.api2mcp` directory. The `tests/collections/` path remains ignored for older local runs.
+- Keep private copies under the selected storage directory. The `tests/collections/` path remains ignored for older local runs.
 - Do not call the API during import or catalog validation. HTTP requests happen only when an MCP tool is called.
 - Use environment variables or the configured secret store for credentials. Do not place tokens in command arguments, catalogs, logs, or reports.
 
@@ -37,7 +37,7 @@ Record the user-provided values without copying secrets into this document:
 - Operation or tool to enable
 - Authentication variable names, if needed
 
-Use the approved definition in place, or ask separately before staging a reviewed copy under `.api2mcp/definitions/NAME/`. Preserve relative references, keep the original file, and avoid overwriting existing files or writing through symbolic links. Check examples and collection variables for sensitive values before copying.
+Use the approved definition in place, or ask separately before staging a reviewed copy under `definitions/NAME/` in the selected storage directory. Preserve relative references, keep the original file, and avoid overwriting existing files or writing through symbolic links. Check examples and collection variables for sensitive values before copying.
 
 ## Build and check the CLI
 
@@ -62,7 +62,7 @@ api2mcp import /absolute/path/to/collection.json \
   --scope project --project-root /absolute/path/to/project
 ```
 
-For global storage, replace `--scope project --project-root /absolute/path/to/project` with `--scope global`. Record the absolute catalog path printed by import under `.api2mcp/catalogs/` and use it in the remaining steps.
+For global storage, replace `--scope project --project-root /absolute/path/to/project` with `--scope global`. Record the absolute catalog path printed by import and use it in the remaining steps.
 
 For OpenAPI, use the JSON or YAML definition path in place of the collection path. Omit `--base-url` when the definition already points at the approved test host. Use the actual tool ID discovered from the import summary or catalog. If the ID is unknown, import without `--allow`, inspect the tools, then enable the intended operation with `configure`.
 
@@ -71,8 +71,8 @@ Import summaries should report how many operations were imported and skipped. A 
 ## Inspect and validate
 
 ```sh
-api2mcp list --config "/absolute/path/to/.api2mcp/catalogs/<api-name>.yaml"
-api2mcp validate --config "/absolute/path/to/.api2mcp/catalogs/<api-name>.yaml"
+api2mcp list --config "/absolute/path/to/storage/catalogs/<api-name>.yaml"
+api2mcp validate --config "/absolute/path/to/storage/catalogs/<api-name>.yaml"
 ```
 
 The REST target is `connection.url` in the generated catalog. The `--base-url` import option sets this value. Review it before starting the server and use separate catalogs for separate environments. The MCP client configuration points to the catalog; it does not set the REST target.
@@ -84,7 +84,7 @@ Confirm the selected tool IDs, methods, paths, query schemas, and destination ho
 Start the server using the generated catalog:
 
 ```sh
-api2mcp serve --config "/absolute/path/to/.api2mcp/catalogs/<api-name>.yaml"
+api2mcp serve --config "/absolute/path/to/storage/catalogs/<api-name>.yaml"
 ```
 
 For OpenCode v2, configure a local stdio server in `opencode.json`. Replace both absolute paths with paths on your machine. The client starts the process, so do not start a separate process for this configuration.

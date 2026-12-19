@@ -14,7 +14,7 @@ pub struct Destination {
     /// New catalog file (defaults to NAME.yaml without a scope)
     #[arg(long, conflicts_with = "scope")]
     output: Option<PathBuf>,
-    /// Store the catalog in the project or home .api2mcp directory
+    /// Store the catalog in the project or user configuration directory
     #[arg(long)]
     scope: Option<Scope>,
     /// Absolute root of the project selected for project storage
@@ -29,7 +29,7 @@ impl Destination {
                 .output
                 .unwrap_or_else(|| PathBuf::from(format!("{name}.yaml")))),
             (Some(Scope::Project), Some(root)) => catalog_path(root, name),
-            (Some(Scope::Global), None) => catalog_path(home_directory()?, name),
+            (Some(Scope::Global), None) => global_catalog_path(name),
             (Some(Scope::Project), None) => Err("Project scope requires --project-root"),
             (Some(Scope::Global), Some(_)) => Err("--project-root requires project scope"),
         }
@@ -40,8 +40,22 @@ impl Destination {
     }
 }
 
-fn home_directory() -> Result<PathBuf, &'static str> {
-    std::env::home_dir().ok_or("Cannot determine the home directory")
+fn global_catalog_path(name: &str) -> Result<PathBuf, &'static str> {
+    validate_name(name)?;
+    let config = match std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
+        Some(path) if path.is_absolute() => path,
+        _ => std::env::home_dir()
+            .ok_or("Cannot determine the home directory")?
+            .join(".config"),
+    };
+    if !config.is_absolute() {
+        return Err("Configuration root must be absolute");
+    }
+    let config = config.canonicalize().unwrap_or(config);
+    Ok(config
+        .join("api2mcp")
+        .join("catalogs")
+        .join(format!("{name}.yaml")))
 }
 
 fn catalog_path(root: PathBuf, name: &str) -> Result<PathBuf, &'static str> {
@@ -77,18 +91,28 @@ fn is_reserved_name(name: &str) -> bool {
 pub fn prepare(path: &Path) -> Result<(), &'static str> {
     let catalogs = path.parent().expect("managed catalog directory");
     let storage = catalogs.parent().expect("managed storage directory");
+    if storage.file_name().is_some_and(|name| name == "api2mcp") {
+        directory_builder()
+            .recursive(true)
+            .create(storage.parent().expect("configuration directory"))
+            .map_err(|_| "Cannot create configuration directory")?;
+    }
     ensure_directory(storage)?;
     ensure_directory(catalogs)
 }
 
-fn ensure_directory(path: &Path) -> Result<(), &'static str> {
+fn directory_builder() -> fs::DirBuilder {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    match builder.create(path) {
+    builder
+}
+
+fn ensure_directory(path: &Path) -> Result<(), &'static str> {
+    match directory_builder().create(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             let metadata =

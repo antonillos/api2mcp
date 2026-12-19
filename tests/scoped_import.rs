@@ -73,13 +73,14 @@ fn project_import_resolves_definition_relative_to_the_explicit_project() {
 }
 
 #[test]
-fn global_import_uses_the_home_directory() {
+fn global_import_uses_the_default_xdg_config_directory() {
     let cwd = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     assert_success(
         command(cwd.path())
             .env("HOME", home.path())
             .env("USERPROFILE", home.path())
+            .env_remove("XDG_CONFIG_HOME")
             .arg("import")
             .arg(fixture())
             .args(["--name", "monitoring", "--scope", "global"])
@@ -88,10 +89,26 @@ fn global_import_uses_the_home_directory() {
     );
     assert!(
         home.path()
-            .join(".api2mcp/catalogs/monitoring.yaml")
+            .join(".config/api2mcp/catalogs/monitoring.yaml")
             .is_file()
     );
     assert!(!cwd.path().join(".api2mcp").exists());
+}
+
+#[test]
+fn global_import_uses_an_absolute_xdg_config_home() {
+    let cwd = tempfile::tempdir().unwrap();
+    let config = cwd.path().join("custom/conf");
+    assert_success(
+        command(cwd.path())
+            .env("XDG_CONFIG_HOME", &config)
+            .arg("import")
+            .arg(fixture())
+            .args(["--name", "monitoring", "--scope", "global"])
+            .output()
+            .unwrap(),
+    );
+    assert!(config.join("api2mcp/catalogs/monitoring.yaml").is_file());
 }
 
 #[test]
