@@ -9,7 +9,7 @@ description: Safely import a trusted local API definition into an api2mcp catalo
 
 The canonical source is `skills/api2mcp-setup/SKILL.md` in the api2mcp repository. The project-local `opencode.json` exposes `./skills` when a session is rooted at that checkout. The normal `./install.sh` also installs this file into OpenCode global skill discovery under `$XDG_CONFIG_HOME/opencode/skills/api2mcp-setup` when `XDG_CONFIG_HOME` is absolute, or `$HOME/.config/opencode/skills/api2mcp-setup` otherwise. This does not edit global `opencode.json` or `opencode.jsonc` and does not require the OpenCode executable.
 
-An identical installed copy is left unchanged. If a different skill already exists, the installer stops and does not overwrite it. Review and back up the current `SKILL.md` before running `API2MCP_UPDATE_OPENCODE_SKILL=1 ./install.sh`; the previous file is retained in an owner-only backup whose path is printed. The installer refuses symlinked path components and does not prompt interactively.
+Each installation refreshes `SKILL.md` from the checkout when its contents differ. An identical copy and other files in the skill directory are left unchanged. The installer refuses symlinked path components.
 
 ## Confirm inputs and permissions
 

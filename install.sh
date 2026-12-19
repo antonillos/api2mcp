@@ -17,20 +17,7 @@ case "$install_dir" in
 esac
 
 binary_path="$install_dir/api2mcp"
-recovery_exists=0
-for recovery in "$install_dir"/.api2mcp.backup.* "$install_dir"/.api2mcp.pending.*; do
-    if [ -e "$recovery" ] || [ -L "$recovery" ]; then
-        recovery_exists=1
-        break
-    fi
-done
-# A previous partial install must not reuse update consent for a changed skill.
-if [ "$recovery_exists" -eq 1 ]; then
-    printf "Previous recovery file exists at %s; a different skill will not be replaced until recovery is resolved.\n" "$recovery" >&2
-    API2MCP_UPDATE_OPENCODE_SKILL=0 sh "$repo_dir/install-opencode-skill.sh" --check
-else
-    sh "$repo_dir/install-opencode-skill.sh" --check
-fi
+sh "$repo_dir/install-opencode-skill.sh" --check
 
 if ! command -v cargo >/dev/null 2>&1; then
     printf "%s\n" "Cargo is required to build api2mcp." >&2
@@ -151,12 +138,7 @@ if [ -z "$binary_backup" ] && [ -z "$first_install_marker" ]; then
 fi
 # The helper may have published its skill even if its status is interrupted.
 publish_pending=1
-if [ "$recovery_exists" -eq 1 ]; then
-    if ! API2MCP_UPDATE_OPENCODE_SKILL=0 sh "$repo_dir/install-opencode-skill.sh"; then
-        printf "%s\n" "OpenCode skill installation failed or was interrupted." >&2
-        exit 1
-    fi
-elif ! sh "$repo_dir/install-opencode-skill.sh"; then
+if ! sh "$repo_dir/install-opencode-skill.sh"; then
     printf "%s\n" "OpenCode skill installation failed or was interrupted." >&2
     exit 1
 fi

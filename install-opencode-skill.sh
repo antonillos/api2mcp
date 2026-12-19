@@ -14,13 +14,6 @@ if [ -L "$source_file" ] || [ ! -f "$source_file" ] || [ ! -r "$source_file" ]; 
     fail "Canonical skill source is not a readable regular file: $source_file"
 fi
 
-update_setting=${API2MCP_UPDATE_OPENCODE_SKILL:-0}
-case "$update_setting" in
-    ""|0) update_requested=0 ;;
-    1) update_requested=1 ;;
-    *) fail "API2MCP_UPDATE_OPENCODE_SKILL must be 0 or 1" ;;
-esac
-
 mode=install
 if [ "$#" -gt 1 ]; then
     fail "Usage: install-opencode-skill.sh [--check]"
@@ -138,18 +131,10 @@ inspect_target() {
         else
             compare_status=$?
             [ "$compare_status" -eq 1 ] || fail "Cannot compare existing skill entry: $skill_file"
-            if [ "$update_requested" -eq 1 ]; then
-                skill_state=update
-            else
-                fail "A different OpenCode skill already exists at $skill_file. It was left unchanged. Review it against $source_file and back it up, then rerun with API2MCP_UPDATE_OPENCODE_SKILL=1 ./install.sh to replace it; the installer retains the previous SKILL.md as a backup."
-            fi
+            skill_state=update
         fi
     elif [ -d "$skill_dir" ]; then
-        if [ "$update_requested" -eq 1 ]; then
-            skill_state=add
-        else
-            fail "The skill directory exists without SKILL.md: $skill_dir. Review it, then use API2MCP_UPDATE_OPENCODE_SKILL=1 ./install.sh only if it is safe to add the canonical file."
-        fi
+        skill_state=add
     else
         skill_state=install
     fi
@@ -199,9 +184,7 @@ fi
 lock_owned=1
 stage_dir=
 stage_file=
-backup_file=
 recovery_marker=
-keep_backup=0
 
 cleanup() {
     cleanup_status=$?
@@ -212,13 +195,6 @@ cleanup() {
     if [ -n "$stage_dir" ]; then
         rm -f "$stage_dir/SKILL.md" 2>/dev/null || :
         rmdir "$stage_dir" 2>/dev/null || :
-    fi
-    if [ -n "$backup_file" ]; then
-        if [ "$keep_backup" -eq 0 ]; then
-            rm -f "$backup_file" 2>/dev/null || :
-        elif [ "$cleanup_status" -ne 0 ]; then
-            printf "Skill update may be partial; inspect %s. Previous SKILL.md backup retained at %s\n" "$skill_file" "$backup_file" >&2
-        fi
     fi
     if [ -n "$recovery_marker" ]; then
         if [ "$cleanup_status" -eq 0 ]; then
@@ -284,27 +260,22 @@ case "$skill_state" in
         printf "Installed canonical OpenCode skill in existing directory: %s\n" "$skill_file" || :
         ;;
     update)
-        backup_file=$(mktemp "$skills_root/.api2mcp-setup.backup.XXXXXX") || fail "Cannot create an OpenCode skill backup under $skills_root"
-        cat "$skill_file" > "$backup_file" || fail "Cannot back up the existing OpenCode skill: $skill_file"
+        previous_checksum=$(cksum < "$skill_file") || fail "Cannot read existing OpenCode skill: $skill_file"
         stage_file=$(mktemp "$skill_dir/.api2mcp-setup.new.XXXXXX") || fail "Cannot stage OpenCode skill under $skill_dir"
         install -m 600 "$source_file" "$stage_file" || fail "Cannot stage canonical OpenCode skill"
         cmp -s "$source_file" "$stage_file" || fail "Staged OpenCode skill does not match the canonical source"
         check_directory_chain "$skill_dir"
         if [ -L "$skill_file" ] || [ ! -f "$skill_file" ]; then
-            keep_backup=1
-            fail "Existing OpenCode skill changed during update: $skill_file. Backup retained at $backup_file"
+            fail "Existing OpenCode skill changed during update: $skill_file"
         fi
-        if ! cmp -s "$backup_file" "$skill_file"; then
-            keep_backup=1
-            fail "Existing OpenCode skill changed during update; no replacement was made. Backup retained at $backup_file"
-        fi
+        current_checksum=$(cksum < "$skill_file") || fail "Cannot read existing OpenCode skill: $skill_file"
+        [ "$previous_checksum" = "$current_checksum" ] || fail "Existing OpenCode skill changed during update: $skill_file"
         recovery_marker=$(mktemp "$skills_root/.api2mcp-setup.pending.XXXXXX") || fail "Cannot create skill recovery marker"
-        keep_backup=1
         if ! mv -f "$stage_file" "$skill_file"; then
             fail "Cannot atomically update OpenCode skill: $skill_file"
         fi
         stage_file=
-        printf "Updated OpenCode skill: %s\nPrevious SKILL.md backup: %s\n" "$skill_file" "$backup_file" || :
+        printf "Updated OpenCode skill: %s\n" "$skill_file" || :
         ;;
     *)
         fail "Internal error: unknown OpenCode skill installation state"
