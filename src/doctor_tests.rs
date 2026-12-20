@@ -24,7 +24,7 @@ fn rejects_unsafe_paths_and_collisions() {
         assert!(operation(base, path, "PRE", &[source]).is_err());
     }
     assert!(operation(base, "/status", "PRE", &[probe(base)]).is_err());
-    assert_eq!(tool(&probe(base)).name, "doctor");
+    assert_eq!(tool().name, "doctor");
 }
 
 fn server(timeout: Duration) -> Server {

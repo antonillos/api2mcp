@@ -73,8 +73,11 @@ impl Catalog {
         send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
         let list = send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 1);
-        assert_eq!(tools[0]["name"], "health");
+        let names: Vec<_> = tools
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["health", "doctor", "configure_doctor"]);
         let denied = send(
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"reset","arguments":{}}}),
         );

@@ -129,7 +129,9 @@ When profiles exist, pass `--profile reader` to both `validate` and `serve`. Eac
 
 ### Diagnose a connection over MCP
 
-For a new catalog, pass `--doctor-path /status` to `api2mcp import` before registering the MCP. For an existing catalog, set `doctor_path: /status` under `connection` alongside `url` and restart the server. Choose a health endpoint suitable for every profile. All profiles gain the `doctor` tool. Calling `doctor` with `{}` sends one GET using the catalog's authentication. The path is appended to the base URL, so `https://api.example.com/v1` targets `https://api.example.com/v1/status`. The client cannot change the destination or follow redirects.
+For a new catalog, pass `--doctor-path /status` to `api2mcp import` before registering the MCP. For an existing catalog with a connection URL, call the MCP tool `configure_doctor` with `{"path":"/status"}` and approve the client's confirmation dialog. The route is saved to the catalog and takes effect immediately. Choose a health endpoint suitable for every profile. All profiles gain the `doctor` tool. Calling `doctor` with `{}` sends one GET using the catalog's authentication. The path is appended to the base URL, so `https://api.example.com/v1` targets `https://api.example.com/v1/status`. The client cannot change the destination or follow redirects.
+
+A client must support MCP elicitation to activate the probe through `configure_doctor`. Until activation, `doctor` reports `not_configured` without contacting the API.
 
 The result includes `ok`, `environment` (profile or catalog name), `result`, HTTP `status`, `elapsed_ms` and a suggested `action`. Timing ends at the response headers or request failure. The tool omits credentials and response bodies. A successful check only confirms that the health endpoint responded successfully.
 

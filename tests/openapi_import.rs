@@ -119,12 +119,16 @@ async fn catalog_doctor_is_opt_in_and_returns_a_compact_health_result() {
         &["--base-url", &url, "--doctor-path", "/status"],
     );
     assert!(imported.status.success(), "{imported:?}");
+    let unconfigured = dir.path().join("unconfigured.json");
+    let plain = import_with_options(&file, &unconfigured, &["--base-url", &url]);
+    assert!(plain.status.success(), "{plain:?}");
     let app = axum::Router::new().route(
         "/api/status",
         axum::routing::get(|| async { "private-body" }),
     );
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     assert_openapi_serves_selection(&catalog, true);
+    assert_doctor_activation(&unconfigured);
 }
 
 fn assert_openapi_serves_selection(catalog: &Path, doctor: bool) {
@@ -157,7 +161,9 @@ fn assert_openapi_serves_selection(catalog: &Path, doctor: bool) {
     let list = send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
     let tools = list["result"]["tools"].as_array().unwrap();
     assert!(tools.iter().any(|tool| tool["name"] == "listWidgets"));
-    assert_eq!(tools.iter().any(|tool| tool["name"] == "doctor"), doctor);
+    if doctor {
+        assert!(tools.iter().any(|tool| tool["name"] == "doctor"));
+    }
     if doctor {
         let reply = send(
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"doctor","arguments":{}}}),
@@ -168,6 +174,67 @@ fn assert_openapi_serves_selection(catalog: &Path, doctor: bool) {
         assert_eq!(result["result"], "ok");
         assert!(!reply.to_string().contains("private-body"));
     }
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
+fn assert_doctor_activation(catalog: &Path) {
+    use serde_json::{Value, json};
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_api2mcp"))
+        .args(["serve", "--config"])
+        .arg(catalog)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut send = |message: Value| -> Value {
+        writeln!(stdin, "{message}").unwrap();
+        if message.get("id").is_none() {
+            return Value::Null;
+        }
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    send(
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":"2025-06-18","capabilities":{"elicitation":{}},
+            "clientInfo":{"name":"test","version":"1"}
+        }}),
+    );
+    send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let probe = |id| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"doctor","arguments":{}}});
+    let config = |id| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"configure_doctor","arguments":{"path":"/status"}}});
+    let original = fs::read(catalog).unwrap();
+    let result = send(probe(2));
+    assert_eq!(
+        result["result"]["structuredContent"]["result"],
+        "not_configured"
+    );
+    let prompt = send(config(3));
+    assert_eq!(prompt["method"], "elicitation/create", "{prompt}");
+    let reply = send(json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"decline"}}));
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    assert_eq!(fs::read(catalog).unwrap(), original);
+    let prompt = send(config(4));
+    assert_eq!(prompt["method"], "elicitation/create", "{prompt}");
+    let reply = send(
+        json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"accept","content":{"confirm":true}}}),
+    );
+    assert_eq!(
+        reply["result"]["structuredContent"]["result"], "configured",
+        "{reply}"
+    );
+    let written: Value = serde_json::from_slice(&fs::read(catalog).unwrap()).unwrap();
+    assert_eq!(written["connection"]["doctor_path"], "/status");
+    let result = send(probe(5));
+    assert_eq!(
+        result["result"]["structuredContent"]["status"], 200,
+        "{result}"
+    );
     drop(stdin);
     assert!(child.wait().unwrap().success());
 }

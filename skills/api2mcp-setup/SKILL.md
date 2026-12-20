@@ -69,7 +69,7 @@ When a tool returns a pending `confirmation`, display its message and ask the us
 
 ## Diagnose a connection on request
 
-For an explicitly authorized live check, verify that the MCP `doctor` description identifies the built-in health GET (“Only on user request, send one health GET”). A catalog may have an unrelated operation named `doctor`. If the description is missing or ambiguous, stop and clarify before calling. Invoke the verified probe once with `{}`. If unavailable, ask before configuring `connection.doctor_path` (for example, `/status`). This adds a GET endpoint under `connection.url` for all profiles after restart. Confirm the route and audience first.
+For an explicitly authorized live check, verify that the MCP `doctor` description identifies the built-in health GET (“Only on user request, send one health GET”). A catalog may have an unrelated operation named `doctor`. If the description is missing or ambiguous, stop and clarify before calling. Invoke the verified probe once with `{}`. If the probe returns `not_configured`, confirm the documented route and audience, then call `configure_doctor` with the approved path (for example, `{"path":"/status"}`). The client asks the user to confirm saving the route for all profiles. The probe is ready immediately after confirmation. Configuration does not run the probe.
 
 Summarize the environment, outcome, HTTP status when present, and one suggested action in a sentence. For example, “PRE timed out after 30 seconds. Check the VPN from the OpenCode environment.” A 401 suggests checking credentials and a 403 suggests checking access. Neither proves token expiry. Success only covers the health endpoint.
 

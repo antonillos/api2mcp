@@ -4,7 +4,90 @@ use crate::{
 };
 use rmcp::model::{CallToolResult, Tool};
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Instant};
+use std::{path::PathBuf, sync::Arc, time::Instant};
+
+pub struct Activation {
+    path: PathBuf,
+    base: String,
+    environment: String,
+}
+
+impl Activation {
+    pub fn from_args(args: &crate::Args, server: &Server) -> Option<Self> {
+        if server.tools.iter().any(|op| {
+            op.name == "configure_doctor"
+                || (op.name == "doctor" && op.doctor_environment.is_none())
+        }) {
+            return None;
+        }
+        let path = args.config.as_ref()?.canonicalize().ok()?;
+        let catalog = crate::catalog::Catalog::read(&path).ok()?;
+        let base = catalog.doctor_base().ok()?.to_owned();
+        Some(Self {
+            path,
+            base,
+            environment: catalog.doctor_environment(args.profile.as_deref()),
+        })
+    }
+
+    fn catalog(&self) -> Result<crate::catalog::Catalog, &'static str> {
+        let catalog = crate::catalog::Catalog::read(&self.path)?;
+        if catalog.doctor_base()? != self.base {
+            return Err("Catalog base URL changed. Restart the MCP server.");
+        }
+        Ok(catalog)
+    }
+
+    pub fn configure(&self, path: String) -> Result<(), &'static str> {
+        let lock_path = self.path.with_extension("doctor.lock");
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(lock_path)
+            .map_err(|_| "Cannot open catalog activation lock")?;
+        lock.try_lock()
+            .map_err(|_| "Another catalog activation is in progress")?;
+        let mut catalog = self.catalog()?;
+        if catalog.doctor_path().is_some() {
+            return Err("Doctor is already configured");
+        }
+        catalog.set_doctor_path(path)?;
+        catalog.save(&self.path, false)
+    }
+
+    pub fn validate_path(&self, path: &str) -> Result<(), &'static str> {
+        if self.catalog()?.doctor_path().is_some() {
+            return Err("Doctor is already configured");
+        }
+        build_operation(&self.base, path).map(|_| ())
+    }
+
+    pub async fn run(&self, server: &Server, args: &Value) -> CallToolResult {
+        let catalog = match self.catalog() {
+            Ok(catalog) => catalog,
+            Err(error) => return crate::protocol::failure(error),
+        };
+        let Some(path) = catalog.doctor_path() else {
+            return CallToolResult::structured(json!({
+                "ok":false,"environment":self.environment,"result":"not_configured",
+                "status":null,"elapsed_ms":null,"action":"Ask the user to configure a health path."
+            }));
+        };
+        let source = &server.tools[..server.tools.len().min(1)];
+        let op = match operation(&self.base, path, &self.environment, source) {
+            Ok(op) => op,
+            Err(error) => return crate::protocol::failure(error),
+        };
+        run(server, &op, &self.environment, args).await
+    }
+}
+
+pub fn configuration_tool() -> Tool {
+    Tool::new("configure_doctor", "Enable the catalog health probe with user confirmation. Does not send a request.",
+        Arc::new(json!({"type":"object","required":["path"],"additionalProperties":false,
+            "properties":{"path":{"type":"string","description":"Documented health path under the catalog base URL"}}}).as_object().unwrap().clone()))
+}
 
 pub fn operation(
     base: &str,
@@ -42,18 +125,23 @@ fn valid_segment(segment: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
 }
 
-pub fn tool(op: &Operation) -> Tool {
+pub fn tool() -> Tool {
     let mut tool = Tool::new(
         "doctor",
         "Only on user request, send one health GET. Summarize the result and action briefly. Explain the existing result on follow-up without repeating the request.",
-        Arc::new(op.schema.as_object().unwrap().clone()),
+        Arc::new(
+            json!({"type":"object","additionalProperties":false})
+                .as_object()
+                .unwrap()
+                .clone(),
+        ),
     );
     tool.output_schema = Some(Arc::new(
         json!({
             "type":"object","required":["ok","environment","result","status","elapsed_ms","action"],
             "properties":{"ok":{"type":"boolean"},"environment":{"type":"string"},
             "result":{"type":"string"},"status":{"type":["integer","null"]},
-            "elapsed_ms":{"type":"integer"},"action":{"type":"string"}}
+            "elapsed_ms":{"type":["integer","null"]},"action":{"type":"string"}}
         })
         .as_object()
         .unwrap()

@@ -208,7 +208,15 @@ impl Catalog {
         Ok(())
     }
 
-    fn doctor_base(&self) -> Result<&str> {
+    pub fn doctor_environment(&self, profile: Option<&str>) -> String {
+        profile.unwrap_or(&self.name).to_owned()
+    }
+
+    pub fn doctor_path(&self) -> Option<&str> {
+        self.connection.doctor_path.as_deref()
+    }
+
+    pub fn doctor_base(&self) -> Result<&str> {
         if self.tools.contains_key("doctor") {
             return Err("Reserved doctor tool name when doctor_path is configured");
         }

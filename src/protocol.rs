@@ -17,6 +17,7 @@ use rmcp::{
         },
     },
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[derive(serde::Serialize, schemars::JsonSchema)]
@@ -99,6 +100,7 @@ struct Api {
     confirmation_tool: String,
     structured: bool,
     source: Source,
+    doctor: Option<Arc<crate::doctor::Activation>>,
 }
 
 impl Api {
@@ -113,6 +115,7 @@ impl Api {
             confirmation_tool: name,
             structured,
             source,
+            doctor: None,
         }
     }
 
@@ -193,6 +196,20 @@ impl Api {
             }
         }
         self.execute(op, request).await
+    }
+
+    async fn call_doctor_tool(
+        &self,
+        name: &str,
+        args: &Value,
+        context: &RequestContext<RoleServer>,
+    ) -> Option<CallToolResult> {
+        let doctor = self.doctor.as_ref()?;
+        match name {
+            "configure_doctor" => Some(configure_doctor(doctor, args, context).await),
+            "doctor" => Some(doctor.run(&self.server, args).await),
+            _ => None,
+        }
     }
 
     fn has_confirmation_tool(&self) -> bool {
@@ -303,12 +320,18 @@ impl ServerHandler for Api {
                     Arc::new(op.schema.as_object().unwrap().clone()),
                 );
                 if op.doctor_environment.is_some() {
-                    return crate::doctor::tool(op);
+                    return crate::doctor::tool();
                 }
                 tool.output_schema = Some(output_schema());
                 tool
             })
             .collect();
+        if self.doctor.is_some() {
+            if !tools.iter().any(|tool| tool.name == "doctor") {
+                tools.push(crate::doctor::tool());
+            }
+            tools.push(crate::doctor::configuration_tool());
+        }
         if self.has_confirmation_tool() {
             let mut confirmation = Tool::new(
                 self.confirmation_tool.clone(),
@@ -341,6 +364,9 @@ impl ServerHandler for Api {
         if params.name == self.confirmation_tool && self.has_confirmation_tool() {
             return Ok(self.resolve(args).await.into());
         }
+        if let Some(result) = self.call_doctor_tool(&params.name, &args, &context).await {
+            return Ok(result.into());
+        }
         let operation = self
             .server
             .tools
@@ -361,6 +387,39 @@ impl ServerHandler for Api {
             return Ok(self.execute(op, request).await.into());
         }
         Ok(self.confirm(operation, request, context).await.into())
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DoctorConfiguration {
+    path: String,
+}
+
+async fn configure_doctor(
+    doctor: &crate::doctor::Activation,
+    args: &Value,
+    context: &RequestContext<RoleServer>,
+) -> CallToolResult {
+    let Ok(DoctorConfiguration { path }) = DoctorConfiguration::deserialize(args) else {
+        return failure("Expected a health path and no other arguments");
+    };
+    if let Err(error) = doctor.validate_path(&path) {
+        return failure(error);
+    }
+    let prompt = format!("Enable doctor for future health requests to {path} in this catalog?");
+    match context
+        .peer
+        .elicit_with_timeout::<Once>(prompt, Some(CONFIRMATION_TTL))
+        .await
+    {
+        Ok(Some(Once { confirm: true })) => doctor.configure(path).map_or_else(failure, |()| {
+            CallToolResult::structured(json!({"ok":true,"result":"configured"}))
+        }),
+        Err(rmcp::service::ElicitationError::CapabilityNotSupported) => {
+            failure("Client does not support user confirmation for doctor activation")
+        }
+        _ => failure("Doctor activation not confirmed"),
     }
 }
 
@@ -436,7 +495,9 @@ fn authorize(headers: &axum::http::HeaderMap, expected: &[u8]) -> Result<(), Sta
 
 pub async fn serve(server: Server, args: &Args) -> Result<(), &'static str> {
     let structured = std::env::var("API2MCP_CONFIRMATION").as_deref() == Ok("structured");
-    let api = Api::new(Arc::new(server), structured, Source::new(args)?);
+    let doctor = crate::doctor::Activation::from_args(args, &server).map(Arc::new);
+    let mut api = Api::new(Arc::new(server), structured, Source::new(args)?);
+    api.doctor = doctor;
     if let Some(address) = args.listen {
         return serve_http(api, address, args.mcp_token_env.as_deref().unwrap()).await;
     }
@@ -453,11 +514,9 @@ fn http_router(api: Api, expected: String) -> Router {
     let expected = Arc::new(expected);
     let service = StreamableHttpService::new(
         move || {
-            Ok(Api::new(
-                api.server.clone(),
-                api.structured,
-                api.source.clone(),
-            ))
+            let mut session = Api::new(api.server.clone(), api.structured, api.source.clone());
+            session.doctor = api.doctor.clone();
+            Ok(session)
         },
         LocalSessionManager::default().into(),
         StreamableHttpServerConfig::default().with_json_response(false),
