@@ -24,7 +24,13 @@ pub struct ApiSpec {
     account: Option<String>,
 }
 
-fn keychain_token(service: &str, account: &str) -> Result<String, &'static str> {
+#[derive(Clone)]
+pub(crate) struct KeychainCredential {
+    pub(crate) service: String,
+    pub(crate) account: String,
+}
+
+pub(crate) fn keychain_token(service: &str, account: &str) -> Result<String, &'static str> {
     if !cfg!(target_os = "macos") {
         return Err("Keychain requires macOS");
     }
@@ -44,7 +50,7 @@ fn decode_keychain(success: bool, bytes: Vec<u8>) -> Result<String, &'static str
         .map_err(|_| "Invalid token")
 }
 
-fn bearer_header(token: &str) -> Result<HeaderValue, &'static str> {
+pub(crate) fn bearer_header(token: &str) -> Result<HeaderValue, &'static str> {
     if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
         return Err("Invalid bearer token");
     }
@@ -167,15 +173,45 @@ impl ApiSpec {
         self.keychain.is_some() || self.token_env.is_some()
     }
 
-    fn credential(&self) -> Result<HeaderValue, &'static str> {
-        let token = match (&self.keychain, &self.account, &self.token_env) {
-            (Some(service), Some(account), _) => keychain_token(service, account)?,
-            (None, None, Some(name)) => {
-                std::env::var(name).map_err(|_| "Token variable unavailable")?
-            }
-            _ => return Err("Invalid credential reference"),
+    fn assign_credentials(&self, tools: &mut [import::Operation]) -> Result<(), &'static str> {
+        if let Some((service, account)) = self.keychain.as_ref().zip(self.account.as_ref()) {
+            Self::assign_keychain(tools, service, account, keychain_token)
+        } else {
+            self.assign_environment_token(tools)
+        }
+    }
+
+    fn assign_keychain(
+        tools: &mut [import::Operation],
+        service: &str,
+        account: &str,
+        lookup: impl FnOnce(&str, &str) -> Result<String, &'static str>,
+    ) -> Result<(), &'static str> {
+        bearer_header(&lookup(service, account)?)?;
+        let keychain = KeychainCredential {
+            service: service.into(),
+            account: account.into(),
         };
-        bearer_header(&token)
+        for op in tools {
+            op.keychain = Some(keychain.clone());
+        }
+        Ok(())
+    }
+
+    fn assign_environment_token(
+        &self,
+        tools: &mut [import::Operation],
+    ) -> Result<(), &'static str> {
+        let name = self
+            .token_env
+            .as_ref()
+            .ok_or("Invalid credential reference")?;
+        let token = std::env::var(name).map_err(|_| "Token variable unavailable")?;
+        let auth = bearer_header(&token)?;
+        for op in tools {
+            op.auth = Some(auth.clone());
+        }
+        Ok(())
     }
 
     fn authorize(&self, tools: &mut [import::Operation]) -> Result<(), &'static str> {
@@ -185,11 +221,7 @@ impl ApiSpec {
         {
             return Err("Authenticated tools require a single HTTPS origin per API");
         }
-        let auth = self.credential()?;
-        for op in tools {
-            op.auth = Some(auth.clone());
-        }
-        Ok(())
+        self.assign_credentials(tools)
     }
 
     fn read_definition(&self, directory: &Path) -> Result<serde_json::Value, String> {

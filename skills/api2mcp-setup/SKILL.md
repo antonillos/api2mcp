@@ -75,9 +75,11 @@ api2mcp uses structured confirmations. When a tool returns a pending `confirmati
 
 Only after the catalog has been reviewed and the user explicitly approves the client configuration change, ask which client to register. `api2mcp agent install CLIENT --config ABSOLUTE_CATALOG_PATH --name NAME` uses the current `api2mcp` executable; it does not invoke or require the `opencode` executable. Do not block this command on an `opencode` binary check.
 
+For an OpenCode install, use `--env-alias CATALOG_VAR=OPENCODE_VAR` when the user confirms that a catalog variable should take its value from a differently named variable in OpenCode. Pass only names. Omit aliases for variables that use the same name. An update preserves the existing mappings.
+
 For a new OpenCode or Codex registration, suggest `a2m-<catalog-name>` if the user has not supplied a registration name. Use the user's explicit name when provided. Keep existing registration names and avoid automatic renames or migrations.
 
-Use `agent install` for a new registration. Use `agent update opencode` only when the named local api2mcp OpenCode registration already exists and its executable/catalog path must change; update does not create registrations and is not supported for Codex. The old `install --update` form is not supported. Use `--print` to preview a registration without writing, but do not use it to bypass a configuration conflict or approval.
+Use `agent install` for a new registration. Use `agent update opencode` when the named local api2mcp OpenCode registration already exists and its executable, catalog path, or generated environment references need refreshing; update does not create registrations and is not supported for Codex. The old `install --update` form is not supported. Use `--print` to preview a registration without writing, but do not use it to bypass a configuration conflict or approval.
 
 For example, after approval:
 

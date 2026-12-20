@@ -51,6 +51,215 @@ fn install_opencode(root: &std::path::Path, flags: &[&str]) -> std::process::Out
     opencode_command(root, flags).output().unwrap()
 }
 
+fn authenticated_catalog(mut command: Command, root: &std::path::Path) -> Command {
+    fs::write(
+        root.join("catalog.yaml"),
+        r#"name: example
+spec: definition.yaml
+environments:
+  pre:
+    url: https://pre.example.com
+    headers:
+      Authorization: Bearer {env:PRE_TOKEN}
+    allow: [getItem]
+  prod:
+    url: https://prod.example.com
+    headers:
+      Authorization: Bearer {env:PROD_TOKEN}
+    allow: [getItem]
+tools:
+  getItem:
+    method: GET
+    path: /item
+    enabled: true
+"#,
+    )
+    .unwrap();
+    command
+        .env("PRE_TOKEN", "fake-pre-value")
+        .env_remove("PROD_TOKEN");
+    command
+}
+
+#[test]
+fn opencode_print_and_install_map_only_catalog_variable_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = authenticated_catalog(opencode_command(dir.path(), &["--print"]), dir.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let expected =
+        serde_json::json!({"PRE_TOKEN":"{env:PRE_TOKEN}", "PROD_TOKEN":"{env:PROD_TOKEN}"});
+    let printed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        printed["mcp"]["servers"]["api2mcp"]["environment"],
+        expected
+    );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("fake-pre-value"));
+
+    let output = authenticated_catalog(opencode_command(dir.path(), &[]), dir.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let config = fs::read(dir.path().join("opencode/opencode.json")).unwrap();
+    let installed: serde_json::Value = serde_json::from_slice(&config).unwrap();
+    assert_eq!(printed, installed);
+}
+
+#[test]
+fn opencode_alias_is_printed_installed_and_preserved_on_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |action, flags: &[&str]| {
+        let command = opencode_command_for(dir.path(), action, flags);
+        authenticated_catalog(command, dir.path()).output().unwrap()
+    };
+    let printed = run(
+        "install",
+        &["--print", "--env-alias", "PRE_TOKEN=SESSION_PRE"],
+    );
+    assert!(printed.status.success(), "{printed:?}");
+    let printed: serde_json::Value = serde_json::from_slice(&printed.stdout).unwrap();
+    assert_eq!(
+        printed["mcp"]["servers"]["api2mcp"]["environment"],
+        serde_json::json!({"PRE_TOKEN":"{env:SESSION_PRE}", "PROD_TOKEN":"{env:PROD_TOKEN}"})
+    );
+
+    let aliases = [
+        "--env-alias",
+        "PRE_TOKEN=SESSION_PRE",
+        "--env-alias",
+        "PROD_TOKEN=SESSION_PROD",
+    ];
+    assert!(run("install", &aliases).status.success());
+    let path = dir.path().join("opencode/opencode.json");
+    let registered = fs::read(&path).unwrap();
+    let actual: serde_json::Value = serde_json::from_slice(&registered).unwrap();
+    assert_eq!(
+        actual["mcp"]["servers"]["api2mcp"]["environment"],
+        serde_json::json!({"PRE_TOKEN":"{env:SESSION_PRE}", "PROD_TOKEN":"{env:SESSION_PROD}"})
+    );
+    assert!(run("install", &aliases).status.success());
+    assert!(run("update", &[]).status.success());
+
+    let conflict = run("install", &["--env-alias", "PRE_TOKEN=OTHER_PRE"]);
+    assert!(!conflict.status.success());
+    assert!(
+        String::from_utf8_lossy(&conflict.stderr)
+            .contains("Conflicting OpenCode environment mapping")
+    );
+    assert_eq!(fs::read(path).unwrap(), registered);
+}
+
+#[test]
+fn invalid_opencode_aliases_leave_client_configuration_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = dir.path().join("opencode");
+    fs::create_dir(&client).unwrap();
+    let path = client.join("opencode.json");
+    let original = r#"{"model":"provider/model"}"#;
+    fs::write(&path, original).unwrap();
+
+    let duplicate: &[&str] = &[
+        "--env-alias",
+        "PRE_TOKEN=FIRST",
+        "--env-alias",
+        "PRE_TOKEN=SECOND",
+    ];
+    for (flags, diagnostic) in [
+        (
+            &["--env-alias", "PRE_TOKEN"][..],
+            "Expected CATALOG_VAR=OPENCODE_VAR",
+        ),
+        (
+            &["--env-alias", "PRE_TOKEN=INVALID-NAME"],
+            "Invalid environment variable name",
+        ),
+        (
+            &["--env-alias", "MISSING=SESSION_PRE"],
+            "not a catalog credential variable",
+        ),
+        (
+            &["--env-alias", "PRE_TOKEN=PRE_TOKEN"],
+            "requires different",
+        ),
+        (duplicate, "Duplicate --env-alias target"),
+    ] {
+        let output = authenticated_catalog(opencode_command(dir.path(), flags), dir.path())
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(diagnostic),
+            "{output:?}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+}
+
+#[test]
+fn codex_install_rejects_env_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_api2mcp"))
+        .args([
+            "agent",
+            "install",
+            "codex",
+            "--config",
+            "catalog.yaml",
+            "--env-alias",
+            "PRE_TOKEN=SESSION_PRE",
+        ])
+        .env("CODEX_HOME", dir.path())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("--env-alias is supported only for OpenCode")
+    );
+    assert!(!dir.path().join("config.toml").exists());
+}
+
+#[test]
+fn opencode_update_adds_missing_references_and_preserves_custom_mappings() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = dir.path().join("opencode");
+    fs::create_dir(&client).unwrap();
+    let config = client.join("opencode.jsonc");
+    let original = r#"{"mcp":{"servers":{"api2mcp":{
+        "command":["/old/api2mcp","serve","--config","old.yaml"],
+        "type":"local","enabled":false,
+        "environment":{/* retained */ "PRE_TOKEN":"{file:pre-token}","OTHER":"custom"},
+    }}}}"#;
+    fs::write(&config, original).unwrap();
+    let run = || {
+        let command = opencode_command_for(dir.path(), "update", &[]);
+        authenticated_catalog(command, dir.path()).output().unwrap()
+    };
+    let output = run();
+    assert!(output.status.success(), "{output:?}");
+    let updated = fs::read_to_string(&config).unwrap();
+    assert!(updated.contains(r#""environment":{"PROD_TOKEN": "{env:PROD_TOKEN}",/* retained */ "PRE_TOKEN":"{file:pre-token}","OTHER":"custom"}"#));
+    assert!(updated.contains(r#""type":"local","enabled":false"#));
+    assert!(!updated.contains("/old/api2mcp"));
+    assert!(!updated.contains("old.yaml"));
+    assert!(run().status.success());
+    assert_eq!(fs::read_to_string(&config).unwrap(), updated);
+
+    let malformed = original.replace(
+        r#""environment":{/* retained */ "PRE_TOKEN":"{file:pre-token}","OTHER":"custom"}"#,
+        r#""environment":false"#,
+    );
+    fs::write(&config, &malformed).unwrap();
+    let rejected = run();
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr)
+            .contains("Conflicting OpenCode environment mapping")
+    );
+    assert_eq!(fs::read_to_string(&config).unwrap(), malformed);
+}
+
 #[test]
 fn opencode_file_choice_edits_only_selected_file_and_refuses_sibling_name() {
     let dir = tempfile::tempdir().unwrap();

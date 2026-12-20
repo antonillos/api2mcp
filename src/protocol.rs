@@ -160,10 +160,16 @@ impl Api {
     async fn execute(
         &self,
         op: &crate::import::Operation,
-        request: reqwest::Request,
+        mut request: reqwest::Request,
     ) -> CallToolResult {
+        if let Some(keychain) = &op.keychain
+            && let Err(error) =
+                crate::refresh_keychain(&mut request, keychain, crate::config::keychain_token).await
+        {
+            return failure(error);
+        }
         let start = Instant::now();
-        let result = self.server.execute(op, request).await;
+        let result = self.server.execute(request).await;
         let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         tool_response(result, elapsed_ms)
     }

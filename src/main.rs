@@ -192,9 +192,12 @@ impl Server {
 
     async fn execute(
         &self,
-        op: &import::Operation,
         request: reqwest::Request,
     ) -> Result<(reqwest::StatusCode, Result<String, &'static str>), &'static str> {
+        let auth = request
+            .headers()
+            .get(reqwest::header::AUTHORIZATION)
+            .cloned();
         let response = self
             .client
             .execute(request)
@@ -203,16 +206,35 @@ impl Server {
         let status = response.status();
         let body = read_body(response)
             .await
-            .map(|body| redact_response_body(body, op));
+            .map(|body| redact_response_body(body, auth.as_ref()));
         Ok((status, body))
     }
 }
 
-fn redact_response_body(body: String, op: &import::Operation) -> String {
-    if let Some(auth) = &op.auth {
-        body.replace(&auth.to_str().unwrap()[7..], "[REDACTED]")
-    } else {
-        body
+async fn refresh_keychain(
+    request: &mut reqwest::Request,
+    keychain: &config::KeychainCredential,
+    lookup: impl FnOnce(&str, &str) -> Result<String, &'static str> + Send + 'static,
+) -> Result<(), &'static str> {
+    let keychain = keychain.clone();
+    let auth = tokio::task::spawn_blocking(move || {
+        config::bearer_header(&lookup(&keychain.service, &keychain.account)?)
+    })
+    .await
+    .map_err(|_| "Keychain unavailable")??;
+    request
+        .headers_mut()
+        .insert(reqwest::header::AUTHORIZATION, auth);
+    Ok(())
+}
+
+fn redact_response_body(body: String, auth: Option<&reqwest::header::HeaderValue>) -> String {
+    let token = auth
+        .and_then(|header| header.to_str().ok())
+        .and_then(|header| header.strip_prefix("Bearer "));
+    match token {
+        Some(token) => body.replace(token, "[REDACTED]"),
+        None => body,
     }
 }
 

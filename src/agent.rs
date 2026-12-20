@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     io::Write,
     path::{Path, PathBuf},
 };
@@ -23,6 +24,9 @@ pub enum Action {
         /// Write to this existing global OpenCode configuration file
         #[arg(long, value_enum, conflicts_with = "print")]
         opencode_file: Option<OpenCodeFile>,
+        /// Read a catalog credential from another OpenCode environment variable
+        #[arg(long, value_name = "CATALOG_VAR=OPENCODE_VAR")]
+        env_alias: Vec<EnvAlias>,
     },
     /// Update an existing local api2mcp OpenCode registration
     Update {
@@ -60,6 +64,38 @@ pub enum OpenCodeFile {
     Jsonc,
 }
 
+#[derive(Clone)]
+pub struct EnvAlias {
+    catalog_var: String,
+    opencode_var: String,
+}
+
+impl std::str::FromStr for EnvAlias {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let (catalog_var, opencode_var) = value
+            .split_once('=')
+            .ok_or("Expected CATALOG_VAR=OPENCODE_VAR")?;
+        let catalog_var = alias_variable(catalog_var)?;
+        let opencode_var = alias_variable(opencode_var)?;
+        if catalog_var == opencode_var {
+            return Err("--env-alias requires different catalog and OpenCode variables");
+        }
+        Ok(Self {
+            catalog_var,
+            opencode_var,
+        })
+    }
+}
+
+fn alias_variable(name: &str) -> Result<String, &'static str> {
+    if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+        return Err("Invalid environment variable name in --env-alias");
+    }
+    Ok(name.to_owned())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RegistrationMode {
     Install,
@@ -76,7 +112,8 @@ pub fn run(action: Action) -> Result<(), &'static str> {
             name,
             print,
             opencode_file,
-        } => install(client, config, &name, print, opencode_file),
+            env_alias,
+        } => install(client, config, &name, print, opencode_file, &env_alias),
         Action::Update {
             client: Client::Codex,
             ..
@@ -92,6 +129,7 @@ pub fn run(action: Action) -> Result<(), &'static str> {
             &name,
             false,
             opencode_file.map_or(RegistrationMode::Update, RegistrationMode::UpdateSelected),
+            &[],
         ),
         Action::Remove {
             client: Client::Codex,
@@ -110,13 +148,17 @@ fn install(
     name: &str,
     print: bool,
     choice: Option<OpenCodeFile>,
+    env_aliases: &[EnvAlias],
 ) -> Result<(), &'static str> {
+    if matches!(client, Client::Codex) && !env_aliases.is_empty() {
+        return Err("--env-alias is supported only for OpenCode");
+    }
     let mode = match (client, choice) {
         (Client::Codex, Some(_)) => return Err("--opencode-file is supported only for OpenCode"),
         (Client::Opencode, Some(file)) => RegistrationMode::InstallSelected(file),
         (_, None) => RegistrationMode::Install,
     };
-    register(client, config, name, print, mode)
+    register(client, config, name, print, mode, env_aliases)
 }
 
 fn remove_opencode(name: &str) -> Result<(), &'static str> {
@@ -130,12 +172,13 @@ fn register(
     name: &str,
     print: bool,
     mode: RegistrationMode,
+    env_aliases: &[EnvAlias],
 ) -> Result<(), &'static str> {
     let catalog = validate_catalog(name, config)?;
     let executable = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|_| "Cannot resolve executable")?;
-    let snippet = registration(client, name, &executable, &catalog)?;
+    let snippet = registration(client, name, &executable, &catalog, env_aliases)?;
     publish_registration(client, name, &snippet, print, mode)
 }
 
@@ -227,24 +270,64 @@ fn registration(
     name: &str,
     executable: &Path,
     catalog: &Path,
+    env_aliases: &[EnvAlias],
 ) -> Result<String, &'static str> {
     let exe = executable.to_str().ok_or("Invalid executable path")?;
-    let catalog = catalog.to_str().ok_or("Invalid catalog path")?;
+    let catalog_path = catalog.to_str().ok_or("Invalid catalog path")?;
     match client {
-        Client::Codex => codex_registration(name, exe, catalog),
-        Client::Opencode => {
-            if [exe, catalog]
-                .iter()
-                .any(|path| path.contains("{env:") || path.contains("{file:"))
-            {
-                return Err("OpenCode paths contain reserved template syntax");
-            }
-            let entry = serde_json::json!({name: {"type":"local", "command":[exe,"serve","--config",catalog]}});
-            let mcp = serde_json::json!({"servers":entry});
-            serde_json::to_string_pretty(&serde_json::json!({"mcp":mcp}))
-                .map_err(|_| "Cannot serialize registration")
+        Client::Codex => codex_registration(name, exe, catalog_path),
+        Client::Opencode => opencode_registration(name, exe, catalog_path, catalog, env_aliases),
+    }
+}
+
+fn opencode_registration(
+    name: &str,
+    exe: &str,
+    catalog_path: &str,
+    catalog: &Path,
+    env_aliases: &[EnvAlias],
+) -> Result<String, &'static str> {
+    if [exe, catalog_path]
+        .iter()
+        .any(|path| path.contains("{env:") || path.contains("{file:"))
+    {
+        return Err("OpenCode paths contain reserved template syntax");
+    }
+    let mut entry =
+        serde_json::json!({"type":"local", "command":[exe,"serve","--config",catalog_path]});
+    let environment = opencode_environment(catalog, env_aliases)?;
+    if !environment.is_empty() {
+        entry["environment"] = serde_json::Value::Object(environment);
+    }
+    serde_json::to_string_pretty(&serde_json::json!({"mcp":{"servers":{name:entry}}}))
+        .map_err(|_| "Cannot serialize registration")
+}
+
+fn opencode_environment(
+    catalog: &Path,
+    env_aliases: &[EnvAlias],
+) -> Result<serde_json::Map<String, serde_json::Value>, &'static str> {
+    let names = crate::catalog::registration_token_envs(catalog)?;
+    let mut aliases = BTreeMap::new();
+    for alias in env_aliases {
+        if !names.contains(&alias.catalog_var) {
+            return Err("--env-alias target is not a catalog credential variable");
+        }
+        if aliases
+            .insert(alias.catalog_var.as_str(), alias.opencode_var.as_str())
+            .is_some()
+        {
+            return Err("Duplicate --env-alias target");
         }
     }
+    Ok(names
+        .into_iter()
+        .map(|name| {
+            let source = aliases.get(name.as_str()).copied().unwrap_or(&name);
+            let reference = serde_json::json!(format!("{{env:{source}}}"));
+            (name, reference)
+        })
+        .collect())
 }
 
 fn config_path(client: Client) -> Result<PathBuf, &'static str> {

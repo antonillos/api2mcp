@@ -557,22 +557,14 @@ fn merge_mcp(
     let Some(server) = property(servers, name)? else {
         return insert_or_missing(text, servers, name, entry, mode);
     };
-    update_command(text, object(server)?, &entry["command"], mode)
+    update_registration(text, object(server)?, entry, mode)
 }
 
 fn insert(text: &str, object: &Object<'_>, key: &str, value: &serde_json::Value) -> String {
-    let at = object.range.start + 1;
-    let comma = if object.properties.is_empty() {
-        ""
-    } else {
-        ","
-    };
-    format!(
-        "{}{}: {value}{comma}{}",
-        &text[..at],
-        serde_json::json!(key),
-        &text[at..]
-    )
+    let (range, properties) = insertion(object, &format!("{}: {value}", serde_json::json!(key)));
+    let mut output = text.to_owned();
+    output.replace_range(range, &properties);
+    output
 }
 
 fn command_paths<'a, 'text>(
@@ -600,24 +592,111 @@ fn command_paths<'a, 'text>(
     Ok([exe, config])
 }
 
-fn update_command(
+fn update_registration(
     text: &str,
     server: &Object<'_>,
     desired: &serde_json::Value,
     mode: RegistrationMode,
 ) -> Result<Option<String>, &'static str> {
     let [exe, config] = command_paths(server)?;
-    let replacements = [(config, &desired[3]), (exe, &desired[0])];
-    if replacements
-        .iter()
-        .all(|(current, replacement)| replacement.as_str() == Some(current.value.as_ref()))
-    {
-        return Ok(None);
-    }
-    if mode != RegistrationMode::Update || !is_api2mcp(&exe.value) {
+    let mut edits = command_edits(exe, config, &desired["command"]);
+    if !edits.is_empty() && (mode != RegistrationMode::Update || !is_api2mcp(&exe.value)) {
         return Err(CONFLICT);
     }
-    Ok(Some(replace_paths(text, replacements)))
+    if let Some(environment) = desired["environment"].as_object()
+        && let Some(edit) = environment_edit(server, environment)?
+    {
+        edits.push(edit);
+    }
+    Ok(apply_edits(text, edits))
+}
+
+type TextEdit = (Range<usize>, String);
+
+fn command_edits(
+    exe: &StringLit<'_>,
+    config: &StringLit<'_>,
+    desired: &serde_json::Value,
+) -> Vec<TextEdit> {
+    [(exe, &desired[0]), (config, &desired[3])]
+        .into_iter()
+        .filter(|(current, replacement)| replacement.as_str() != Some(current.value.as_ref()))
+        .map(|(current, replacement)| {
+            (
+                current.range.start..current.range.end,
+                replacement.to_string(),
+            )
+        })
+        .collect()
+}
+
+fn environment_edit(
+    server: &Object<'_>,
+    desired: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<TextEdit>, &'static str> {
+    let Some(value) = property(server, "environment")? else {
+        return Ok(Some(insertion(
+            server,
+            &format!(
+                r#""environment": {}"#,
+                serde_json::Value::Object(desired.clone())
+            ),
+        )));
+    };
+    let environment = object(value).map_err(|_| ENVIRONMENT_CONFLICT)?;
+    let missing = missing_environment_entries(environment, desired)?;
+    Ok((!missing.is_empty()).then(|| insertion(environment, &missing.join(", "))))
+}
+
+const ENVIRONMENT_CONFLICT: &str = "Conflicting OpenCode environment mapping";
+
+fn missing_environment_entries(
+    environment: &Object<'_>,
+    desired: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Vec<String>, &'static str> {
+    let mut missing = Vec::new();
+    for (name, value) in desired {
+        match property(environment, name)? {
+            None => missing.push(format!("{}: {value}", serde_json::json!(name))),
+            Some(current) => check_existing_environment(name, value, current)?,
+        }
+    }
+    Ok(missing)
+}
+
+fn check_existing_environment(
+    name: &str,
+    desired: &serde_json::Value,
+    current: &Value<'_>,
+) -> Result<(), &'static str> {
+    if desired.as_str() == Some(&format!("{{env:{name}}}"))
+        || matches!(current, Value::StringLit(value) if desired.as_str() == Some(value.value.as_ref()))
+    {
+        return Ok(());
+    }
+    Err(ENVIRONMENT_CONFLICT)
+}
+
+fn insertion(object: &Object<'_>, properties: &str) -> TextEdit {
+    let at = object.range.start + 1;
+    let comma = if object.properties.is_empty() {
+        ""
+    } else {
+        ","
+    };
+    (at..at, format!("{properties}{comma}"))
+}
+
+fn apply_edits(text: &str, mut edits: Vec<TextEdit>) -> Option<String> {
+    if edits.is_empty() {
+        return None;
+    }
+    let mut output = text.to_owned();
+    edits.sort_unstable_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    for (range, value) in edits {
+        output.replace_range(range, &value);
+    }
+    Some(output)
 }
 
 fn is_api2mcp(exe: &str) -> bool {
@@ -625,16 +704,4 @@ fn is_api2mcp(exe: &str) -> bool {
         Path::new(exe).file_name().and_then(|name| name.to_str()),
         Some("api2mcp" | "api2mcp.exe")
     )
-}
-
-fn replace_paths(text: &str, replacements: [(&StringLit<'_>, &serde_json::Value); 2]) -> String {
-    let mut output = text.to_owned();
-    // Work from the end so replacing the catalog path does not shift the executable span.
-    for (current, replacement) in replacements {
-        if replacement.as_str() != Some(current.value.as_ref()) {
-            let range = current.range;
-            output.replace_range(range.start..range.end, &replacement.to_string());
-        }
-    }
-    output
 }

@@ -50,3 +50,25 @@ fn invalid_credential_references_are_rejected_before_lookup() {
         );
     }
 }
+
+#[test]
+fn keychain_startup_validation_retains_only_the_credential_reference() {
+    let op =
+        crate::import::operation("getPet", "GET", "https://pets.example.test", "/pets").unwrap();
+    let mut tools = [op];
+    let invalid = ApiSpec::assign_keychain(&mut tools, "service", "account", |_, _| Ok(" ".into()));
+    assert_eq!(invalid, Err("Invalid bearer token"));
+    assert!(tools[0].keychain.is_none());
+
+    ApiSpec::assign_keychain(&mut tools, "service", "account", |service, account| {
+        assert_eq!((service, account), ("service", "account"));
+        Ok("startup-token".into())
+    })
+    .unwrap();
+    assert!(tools[0].auth.is_none());
+    let keychain = tools[0].keychain.as_ref().unwrap();
+    assert_eq!(
+        (keychain.service.as_str(), keychain.account.as_str()),
+        ("service", "account")
+    );
+}

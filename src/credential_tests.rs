@@ -96,3 +96,47 @@ fn switching_catalog_environments_keeps_bearer_tokens_isolated() {
         assert!(authorization.next().is_none(), "{name}");
     }
 }
+
+#[tokio::test]
+async fn keychain_authorization_resolves_when_sent_and_redacts_the_resolved_token() {
+    use reqwest::header::AUTHORIZATION;
+
+    let op =
+        crate::import::operation("getPet", "GET", "https://pets.example.test", "/pets").unwrap();
+    let server = Server {
+        tools: vec![],
+        client: reqwest::Client::new(),
+    };
+    let keychain = config::KeychainCredential {
+        service: "staging-test".into(),
+        account: "test-account".into(),
+    };
+    let original = server.prepare(&op, &json!({})).unwrap();
+    assert!(original.headers().get(AUTHORIZATION).is_none());
+    for token in ["first-test-token", "rotated-test-token"] {
+        let mut request = original.try_clone().unwrap();
+        crate::refresh_keychain(&mut request, &keychain, move |service, account| {
+            assert_eq!(service, "staging-test");
+            assert_eq!(account, "test-account");
+            Ok(token.into())
+        })
+        .await
+        .unwrap();
+        let auth = request.headers().get(AUTHORIZATION).unwrap();
+        assert_eq!(auth.to_str().unwrap(), format!("Bearer {token}"));
+        assert!(auth.is_sensitive());
+        assert_eq!(
+            crate::redact_response_body(format!("response: {token}"), Some(auth)),
+            "response: [REDACTED]"
+        );
+    }
+
+    let mut request = original;
+    let error = crate::refresh_keychain(&mut request, &keychain, |_, _| {
+        Err("Keychain lookup failed")
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(error, "Keychain lookup failed");
+    assert!(request.headers().get(AUTHORIZATION).is_none());
+}

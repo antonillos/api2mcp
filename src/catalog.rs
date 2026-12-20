@@ -204,7 +204,33 @@ fn read_definition(file: &Path) -> Result<(PathBuf, Value), String> {
     Ok((spec, doc))
 }
 
+pub(crate) fn registration_token_envs(path: &Path) -> Result<BTreeSet<String>> {
+    let bytes = fs::read(path).map_err(|_| "Cannot read catalog")?;
+    let document: Value = match serde_yaml_ng::from_slice(&bytes) {
+        Ok(document) => document,
+        Err(_) => return Ok(BTreeSet::new()),
+    };
+    if document.get("spec").is_none() || document.get("tools").is_none() {
+        return Ok(BTreeSet::new());
+    }
+    Catalog::parse(&bytes)?.registration_token_envs()
+}
+
 impl Catalog {
+    fn registration_token_envs(&self) -> Result<BTreeSet<String>> {
+        if self.environments.is_empty() {
+            if self.connection.keychain.is_some() {
+                return Ok(BTreeSet::new());
+            }
+            return Ok(self.connection.token_env()?.into_iter().collect());
+        }
+        let mut names = BTreeSet::new();
+        for environment in self.environments.values() {
+            names.extend(header_token(&environment.headers)?);
+        }
+        Ok(names)
+    }
+
     pub fn use_relative_managed_definition(&mut self, config: &Path) {
         let root = config
             .parent()
