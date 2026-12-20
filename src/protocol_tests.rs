@@ -40,20 +40,18 @@ fn requires_a_single_matching_bearer_header_and_no_origin() {
 }
 
 #[test]
-fn unauthorized_response_advises_renewal_and_returns_upstream_data() {
-    let result = super::tool_response(
-        Ok((
-            StatusCode::UNAUTHORIZED,
-            Ok(serde_json::json!({"message": "upstream detail"})),
-        )),
-        12,
-    );
+fn unauthorized_response_returns_upstream_body_without_a_local_error_message() {
+    let body = r#"{ "message": "upstream detail" }"#;
+    let result = super::tool_response(Ok((StatusCode::UNAUTHORIZED, Ok(body.into()))), 12);
     assert_eq!(result.is_error, Some(true));
-    let response = result.structured_content.unwrap();
-    assert_eq!(response["status"], 401);
-    assert!(response["elapsed_ms"].as_u64().is_some());
-    let message = response["error"].as_str().unwrap();
-    assert!(message.contains("If your token has expired"));
-    assert!(message.contains("restart the api2mcp server"));
-    assert_eq!(response["data"]["message"], "upstream detail");
+    let response = serde_json::to_value(result).unwrap();
+    assert_eq!(response["content"][0]["text"], body);
+    assert_eq!(
+        response["_meta"],
+        serde_json::json!({"status":401,"elapsed_ms":12})
+    );
+    assert_eq!(
+        response["structuredContent"],
+        serde_json::json!({"message":"upstream detail"})
+    );
 }

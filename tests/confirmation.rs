@@ -100,13 +100,13 @@ fn delete_pet(answer: Option<Value>, approved: bool) {
     assert_eq!(reply["id"], 2, "{reply}");
     let result = &reply["result"];
     assert_eq!(result["isError"], !approved, "{reply}");
-    assert_eq!(result["structuredContent"]["ok"], approved, "{reply}");
     if let Some(worker) = worker {
-        assert!(result["structuredContent"]["elapsed_ms"].as_u64().is_some());
+        assert!(result["_meta"]["elapsed_ms"].as_u64().is_some());
         worker.join().unwrap();
-        assert_eq!(result["structuredContent"]["status"], 200);
-        assert_eq!(result["structuredContent"]["data"], json!({"deleted":42}));
+        assert_eq!(result["_meta"]["status"], 200);
+        assert_eq!(result["structuredContent"], json!({"deleted":42}));
     } else {
+        assert_eq!(result["structuredContent"]["ok"], false, "{reply}");
         assert_eq!(
             result["structuredContent"].get("elapsed_ms"),
             Some(&Value::Null)

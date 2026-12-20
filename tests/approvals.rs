@@ -129,10 +129,7 @@ fn round_trip(native: bool) {
         }
     });
     let result = Session::new(&home, native, "first").always(native);
-    assert_eq!(
-        result["result"]["structuredContent"]["ok"], true,
-        "{result}"
-    );
+    assert_eq!(result["result"]["_meta"]["status"], 200, "{result}");
     let grants = list(&home);
     assert_eq!(grants.as_object().unwrap().len(), 1);
     let stored = fs::read_to_string(home.path().join("api2mcp/approvals/grants.json")).unwrap();
@@ -140,7 +137,7 @@ fn round_trip(native: bool) {
     let (id, grant) = grants.as_object().unwrap().iter().next().unwrap();
     assert_eq!(grant["route"], "/pets/{id}");
     let mut restarted = Session::new(&home, false, "first");
-    assert_eq!(restarted.call()["result"]["structuredContent"]["ok"], true);
+    assert_eq!(restarted.call()["result"]["_meta"]["status"], 200);
     worker.join().unwrap();
     let pending = |profile| {
         let reply = Session::new(&home, false, profile).call();

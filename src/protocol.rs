@@ -340,16 +340,14 @@ impl ServerHandler for Api {
             .tools
             .iter()
             .map(|op| {
-                let mut tool = Tool::new(
-                    op.name.clone(),
-                    format!("{} {}", op.method, op.path),
-                    Arc::new(op.schema.as_object().unwrap().clone()),
-                );
                 if op.doctor_environment.is_some() {
                     return crate::doctor::tool();
                 }
-                tool.output_schema = Some(output_schema());
-                tool
+                Tool::new(
+                    op.name.clone(),
+                    format!("{} {}", op.method, op.path),
+                    Arc::new(op.schema.as_object().unwrap().clone()),
+                )
             })
             .collect();
         if self.doctor.is_some() {
@@ -359,7 +357,7 @@ impl ServerHandler for Api {
             tools.push(crate::doctor::configuration_tool());
         }
         if self.has_confirmation_tool() {
-            let mut confirmation = Tool::new(
+            let confirmation = Tool::new(
                 self.confirmation_tool.clone(),
                 "Resolve a pending request or doctor activation. Ask the user first and pass their explicit decision.",
                 Arc::new(
@@ -375,7 +373,6 @@ impl ServerHandler for Api {
                     .clone(),
                 ),
             );
-            confirmation.output_schema = Some(output_schema());
             tools.push(confirmation);
         }
         Ok(ListToolsResult::with_all_items(tools))
@@ -442,61 +439,30 @@ fn save_doctor(doctor: &crate::doctor::Activation, path: String) -> CallToolResu
     })
 }
 
-fn output_schema() -> Arc<serde_json::Map<String, Value>> {
-    Arc::new(serde_json::Map::from_iter([
-        ("type".into(), json!("object")),
-        ("required".into(), json!(["ok", "status", "elapsed_ms"])),
-        (
-            "properties".into(),
-            json!({
-                "ok":{"type":"boolean"},
-                "status":{"type":["integer","null"]},
-                "elapsed_ms":{"type":["integer","null"],"minimum":0},
-                "data":{},
-                "error":{"type":"string"},
-                "confirmation":{
-                    "type":"object",
-                    "required":["message","tool","token","expiresInSeconds"],
-                    "properties":{
-                        "message":{"type":"string"},
-                        "allowAlways":{"type":"boolean"},
-                        "tool":{"type":"string"},
-                        "token":{"type":"string"},
-                        "expiresInSeconds":{"type":"integer"}
-                    }
-                }
-            }),
-        ),
-    ]))
-}
-
 fn tool_response(
-    result: Result<(StatusCode, Result<Value, &'static str>), &'static str>,
+    result: Result<(StatusCode, Result<String, &'static str>), &'static str>,
     elapsed_ms: u64,
 ) -> CallToolResult {
     match result {
-        Ok((status, Ok(data))) if status.is_success() => CallToolResult::structured(
-            json!({"ok":true,"status":status.as_u16(),"elapsed_ms":elapsed_ms,"data":data}),
+        Ok((status, Ok(body))) => upstream_response(status, body, elapsed_ms),
+        Ok((status, Err(error))) => CallToolResult::structured_error(
+            json!({"ok":false,"status":status.as_u16(),"elapsed_ms":elapsed_ms,"data":null,"error":error}),
         ),
-        Ok((status, body)) => {
-            let (data, error) = match body {
-                Ok(data) => (data, http_status_error(status)),
-                Err(error) => (Value::Null, error),
-            };
-            CallToolResult::structured_error(
-                json!({"ok":false,"status":status.as_u16(),"elapsed_ms":elapsed_ms,"data":data,"error":error}),
-            )
-        }
         Err(error) => error_result(error, None, Some(elapsed_ms)),
     }
 }
 
-fn http_status_error(status: StatusCode) -> &'static str {
-    if status == StatusCode::UNAUTHORIZED {
-        "API returned 401 Unauthorized. If your token has expired, renew it and restart the api2mcp server (or restart its MCP client)."
-    } else {
-        "API returned a non-success status"
-    }
+fn upstream_response(status: StatusCode, body: String, elapsed_ms: u64) -> CallToolResult {
+    let structured = serde_json::from_str::<Value>(&body)
+        .ok()
+        .filter(Value::is_object);
+    let mut result = CallToolResult::success(vec![ContentBlock::text(body)]);
+    result.structured_content = structured;
+    result.is_error = Some(!status.is_success());
+    let meta = result.meta.get_or_insert_with(Default::default);
+    meta.insert("status".into(), json!(status.as_u16()));
+    meta.insert("elapsed_ms".into(), json!(elapsed_ms));
+    result
 }
 
 fn incoming_token(token: Result<String, std::env::VarError>) -> Result<String, &'static str> {

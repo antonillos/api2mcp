@@ -78,31 +78,32 @@ fn sends_encoded_request() {
         &base,
         json!({"id":"a/b","fields":"name age"}),
     );
-    let result = &replies[3]["result"]["structuredContent"];
-    assert_eq!(result["data"], "cat");
-    assert!(result["elapsed_ms"].as_u64().is_some());
-    let schema = &replies[1]["result"]["tools"][0]["outputSchema"];
+    let result = &replies[3]["result"];
+    assert_eq!(result["content"], json!([{"type":"text","text":"cat"}]));
+    assert!(result.get("structuredContent").is_none());
+    assert!(result["_meta"]["elapsed_ms"].as_u64().is_some());
     assert!(
-        schema["required"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("elapsed_ms"))
-    );
-    assert_eq!(
-        schema["properties"]["elapsed_ms"]["type"],
-        json!(["integer", "null"])
+        replies[1]["result"]["tools"][0]
+            .get("outputSchema")
+            .is_none()
     );
     worker.join().unwrap();
 }
 
 #[test]
 fn http_errors_return_status_and_body() {
-    for (length, body, data) in [
-        (21, r#"{"error":"Not found"}"#, json!({"error":"Not found"})),
-        (9, "Not found", json!("Not found")),
-        (0, "", Value::Null),
-        (20, "truncated", Value::Null),
+    for (body, structured) in [
+        (
+            r#"{ "error": "Not found" }"#,
+            Some(json!({"error":"Not found"})),
+        ),
+        (r#"["Not found"]"#, None),
+        ("404", None),
+        ("Not found", None),
+        ("", None),
+        ("truncated", None),
     ] {
+        let length = if body == "truncated" { 20 } else { body.len() };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let worker = std::thread::spawn(move || {
@@ -123,16 +124,16 @@ fn http_errors_return_status_and_body() {
         let result = &replies[3]["result"];
         assert_eq!(result["isError"], true);
         let response = &result["structuredContent"];
-        assert_eq!(response["ok"], false);
-        assert_eq!(response["status"], 404);
-        assert_eq!(response.get("data"), Some(&data));
-        let error = if length == body.len() {
-            "API returned a non-success status"
+        if length == body.len() {
+            assert_eq!(result["content"], json!([{"type":"text","text":body}]));
+            assert_eq!(result.get("structuredContent"), structured.as_ref());
+            assert_eq!(result["_meta"]["status"], 404);
+            assert!(result["_meta"]["elapsed_ms"].as_u64().is_some());
         } else {
-            "Invalid API response"
-        };
-        assert_eq!(response["error"], error);
-        assert!(response["elapsed_ms"].as_u64().is_some());
+            assert_eq!(response["error"], "Invalid API response");
+            assert_eq!(response["status"], 404);
+            assert!(response["elapsed_ms"].as_u64().is_some());
+        }
     }
 }
 

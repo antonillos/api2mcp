@@ -195,28 +195,25 @@ impl Server {
         &self,
         op: &import::Operation,
         request: reqwest::Request,
-    ) -> Result<(reqwest::StatusCode, Result<Value, &'static str>), &'static str> {
+    ) -> Result<(reqwest::StatusCode, Result<String, &'static str>), &'static str> {
         let response = self
             .client
             .execute(request)
             .await
             .map_err(|_| "HTTP request failed")?;
         let status = response.status();
-        let data = read_body(response)
+        let body = read_body(response)
             .await
-            .map(|body| response_data(body, op));
-        Ok((status, data))
+            .map(|body| redact_response_body(body, op));
+        Ok((status, body))
     }
 }
 
-fn response_data(mut result: String, op: &import::Operation) -> Value {
+fn redact_response_body(body: String, op: &import::Operation) -> String {
     if let Some(auth) = &op.auth {
-        result = result.replace(&auth.to_str().unwrap()[7..], "[REDACTED]");
-    }
-    if result.is_empty() {
-        Value::Null
+        body.replace(&auth.to_str().unwrap()[7..], "[REDACTED]")
     } else {
-        serde_json::from_str(&result).unwrap_or(Value::String(result))
+        body
     }
 }
 

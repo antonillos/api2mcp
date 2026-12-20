@@ -193,13 +193,13 @@ Each entry needs a unique name (ASCII letters, digits, underscores or hyphens), 
 
 ## Tool results and confirmations
 
-Tools advertise an output schema. Read `structuredContent` for the result. The SDK also returns a JSON text representation.
+The text in `content` contains the original API body, including JSON formatting and whitespace, with credential redaction applied. JSON objects also appear directly as `structuredContent` using the API's field names. HTTP status and elapsed time appear in `_meta`. Non-success HTTP responses set `isError` and carry the API body.
 
 ```json
-{"ok":true,"status":200,"elapsed_ms":42,"data":{"id":"42","name":"Milo"}}
+{"content":[{"type":"text","text":"{ \"id\": \"42\", \"name\": \"Milo\" }"}],"structuredContent":{"id":"42","name":"Milo"},"isError":false,"_meta":{"status":200,"elapsed_ms":42}}
 ```
 
-JSON responses are decoded, plain text is a string and an empty response becomes null. Errors set `isError` and include a message. The status is null when no HTTP status is available. The `elapsed_ms` field reports whole milliseconds from the start of the REST attempt through response processing, including HTTP and transport errors. Pending confirmations and failures before the HTTP attempt report null. Time spent waiting for confirmation is excluded.
+Local failures set `isError` and include an `error` message in `structuredContent`. The status is null when no HTTP status is available. The `elapsed_ms` field reports whole milliseconds from the start of the REST attempt through response processing. Pending confirmations and failures before the HTTP attempt report null. Time spent waiting for confirmation is excluded.
 
 ```json
 {"ok":false,"status":null,"elapsed_ms":null,"error":"Request not confirmed"}

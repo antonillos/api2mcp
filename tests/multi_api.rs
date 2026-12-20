@@ -106,7 +106,7 @@ fn routes_identical_operation_ids_to_the_selected_api() {
         let reply = request(
             json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":{"id":"42"}}}),
         );
-        assert_eq!(reply["result"]["structuredContent"]["data"], expected);
+        assert_eq!(reply["result"]["content"][0]["text"], expected);
     }
     drop(stdin);
     assert!(child.wait().unwrap().success());
