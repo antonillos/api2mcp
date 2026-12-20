@@ -34,14 +34,15 @@ pub(super) fn install_selected(
     snippet: &str,
     choice: OpenCodeFile,
 ) -> Result<(), &'static str> {
-    install_selected_before_publish(dir, name, snippet, choice, || {})
+    register_selected_before_publish(dir, name, snippet, choice, RegistrationMode::Install, || {})
 }
 
-fn install_selected_before_publish(
+fn register_selected_before_publish(
     dir: &Path,
     name: &str,
     snippet: &str,
     choice: OpenCodeFile,
+    mode: RegistrationMode,
     before_publish: impl FnOnce(),
 ) -> Result<(), &'static str> {
     let (dir, lock) = resolve_and_lock(dir)?;
@@ -52,7 +53,7 @@ fn install_selected_before_publish(
     } else {
         (&plain, &commented)
     };
-    let (original, output) = selected.prepare_install(sibling, name, snippet, jsonc)?;
+    let (original, output) = selected.prepare_registration(sibling, name, snippet, mode, jsonc)?;
     if let Some(output) = output {
         before_publish();
         persist(&dir, &selected.path, Some(original), &output, || {
@@ -65,6 +66,15 @@ fn install_selected_before_publish(
 
 pub(super) fn update(dir: &Path, name: &str, snippet: &str) -> Result<(), &'static str> {
     register_before_publish(dir, name, snippet, RegistrationMode::Update, || {})
+}
+
+pub(super) fn update_selected(
+    dir: &Path,
+    name: &str,
+    snippet: &str,
+    choice: OpenCodeFile,
+) -> Result<(), &'static str> {
+    register_selected_before_publish(dir, name, snippet, choice, RegistrationMode::Update, || {})
 }
 
 pub(super) fn remove(dir: &Path, name: &str) -> Result<(), &'static str> {
@@ -134,11 +144,12 @@ impl ConfigSnapshot {
         Ok(())
     }
 
-    fn prepare_install(
+    fn prepare_registration(
         &self,
         sibling: &Self,
         name: &str,
         snippet: &str,
+        mode: RegistrationMode,
         jsonc: bool,
     ) -> Result<(&Snapshot, Option<String>), &'static str> {
         let original = self
@@ -150,13 +161,7 @@ impl ConfigSnapshot {
                 "OpenCode registration name already exists in the other global configuration file",
             );
         }
-        let output = registration_output(
-            Some(original),
-            name,
-            snippet,
-            RegistrationMode::Install,
-            jsonc,
-        )?;
+        let output = registration_output(Some(original), name, snippet, mode, jsonc)?;
         Ok((original, output))
     }
 
@@ -220,7 +225,7 @@ fn registration_output(
             RegistrationMode::Install | RegistrationMode::InstallSelected(_) => {
                 Ok(Some(format!("{snippet}\n")))
             }
-            RegistrationMode::Update => Err(MISSING),
+            RegistrationMode::Update | RegistrationMode::UpdateSelected(_) => Err(MISSING),
         };
     };
     merge(&file.0, name, &command["mcp"]["servers"][name], mode, jsonc)
@@ -411,7 +416,7 @@ fn insert_or_missing(
         RegistrationMode::Install | RegistrationMode::InstallSelected(_) => {
             Ok(Some(insert(text, object, key, value)))
         }
-        RegistrationMode::Update => Err(MISSING),
+        RegistrationMode::Update | RegistrationMode::UpdateSelected(_) => Err(MISSING),
     }
 }
 

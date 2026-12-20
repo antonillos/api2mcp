@@ -34,6 +34,9 @@ pub enum Action {
         /// MCP registration name
         #[arg(long, default_value = "api2mcp")]
         name: String,
+        /// Write to this existing global OpenCode configuration file
+        #[arg(long, value_enum)]
+        opencode_file: Option<OpenCodeFile>,
     },
     /// Remove an existing local api2mcp OpenCode registration
     Remove {
@@ -62,6 +65,7 @@ enum RegistrationMode {
     Install,
     InstallSelected(OpenCodeFile),
     Update,
+    UpdateSelected(OpenCodeFile),
 }
 
 pub fn run(action: Action) -> Result<(), &'static str> {
@@ -81,12 +85,13 @@ pub fn run(action: Action) -> Result<(), &'static str> {
             client: Client::Opencode,
             config,
             name,
+            opencode_file,
         } => register(
             Client::Opencode,
             config,
             &name,
             false,
-            RegistrationMode::Update,
+            opencode_file.map_or(RegistrationMode::Update, RegistrationMode::UpdateSelected),
         ),
         Action::Remove {
             client: Client::Codex,
@@ -154,7 +159,9 @@ fn publish_registration(
         RegistrationMode::InstallSelected(_) => {
             Err("--opencode-file is supported only for OpenCode")
         }
-        RegistrationMode::Update => Err("Update is supported only for OpenCode"),
+        RegistrationMode::Update | RegistrationMode::UpdateSelected(_) => {
+            Err("Update is supported only for OpenCode")
+        }
     }
 }
 
@@ -170,6 +177,9 @@ fn publish_opencode(
             opencode::install_selected(path, name, snippet, file)
         }
         RegistrationMode::Update => opencode::update(path, name, snippet),
+        RegistrationMode::UpdateSelected(file) => {
+            opencode::update_selected(path, name, snippet, file)
+        }
     }
 }
 

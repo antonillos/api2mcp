@@ -31,7 +31,7 @@ The installer rechecks destinations before replacement and rejects symlinks, but
 
 Before deleting, moving, replacing, or cleaning a catalog, inventory references in known MCP clients, including relevant project-local and global configuration and other sources the user identifies. Check relative paths using the correct client working directory when known, and identify equivalent paths through symlinks where safe, without changing configuration. Report sources and scopes actually inspected, affected registrations and potential breakage, and coverage gaps including inaccessible locations, permission failures, and paths, working directories, or symlinks that cannot be resolved. Never claim an inventory is complete or that references are absent without sufficient verified coverage. Inspect only registration fields needed to identify references, not tokens, and do not call APIs. Obtain explicit authorization separately for each catalog mutation (deletion, move, replacement, or cleanup) and independently for each client registration change. Do not change client configuration by default or reroute registrations automatically; preserve the catalog and registrations until the user decides.
 
-If both global OpenCode files coexist, inspect both when inventorying catalog references. An explicit file choice applies to new installations. Updates still require resolving the conflict first.
+If both global OpenCode files coexist, inspect both when inventorying catalog references. Use an explicit file choice for installation or update when both files coexist.
 
 ## Register a catalog with an agent
 
@@ -52,7 +52,7 @@ Running the same install again leaves the file unchanged. A different command fo
 api2mcp agent update opencode --config /absolute/path/to/catalog.yaml --name my-api
 ```
 
-Update requires the named registration to exist and changes only its executable and catalog path in the `command` array. It preserves other server settings, unrelated configuration, formatting and JSONC comments. It rejects missing registrations, remote servers and commands belonging to another program. The old `install ... --update` option is not supported. Codex install behavior is unchanged: it only creates a missing configuration file, and `agent update codex` reports that update is supported only for OpenCode.
+If both global files exist, pass `--opencode-file json` or `--opencode-file jsonc` to select the file holding the existing registration. Update rejects a name found in both files. Update requires the named registration to exist in the selected file and changes only its executable and catalog path in the `command` array. It preserves other server settings, unrelated configuration, formatting and JSONC comments. It rejects missing registrations, remote servers and commands belonging to another program. The old `install ... --update` option is not supported. Codex install behavior is unchanged: it only creates a missing configuration file, and `agent update codex` reports that update is supported only for OpenCode.
 
 Remove an existing local api2mcp registration from global OpenCode configuration with `api2mcp agent remove opencode --name my-api`. Removal requires approval for the named registration and does not require the catalog to exist. It searches both global files, removes the entry only when the name occurs in exactly one file and belongs to api2mcp, and leaves the catalog and unrelated settings intact. A missing, ambiguous or foreign entry leaves both configuration files untouched.
 

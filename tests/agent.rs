@@ -276,6 +276,86 @@ fn opencode_update_changes_only_command_strings_in_jsonc() {
 }
 
 #[test]
+fn opencode_selected_update_changes_only_command_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = dir.path().join("opencode");
+    fs::create_dir(&client).unwrap();
+    let json = client.join("opencode.json");
+    let jsonc = client.join("opencode.jsonc");
+    let original = r#"{"mcp":{"servers":{"api2mcp":{"type":"local","command":["/old/api2mcp","serve","--config","/old/catalog.yaml"],"enabled":false}}}}"#;
+    let sibling_contents =
+        r#"{"mcp":{"servers":{"other":{"type":"remote","url":"https://example.com"}}}}"#;
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_api2mcp"))
+        .canonicalize()
+        .unwrap();
+
+    for (choice, target, sibling) in [("json", &json, &jsonc), ("jsonc", &jsonc, &json)] {
+        let original = if choice == "jsonc" {
+            original.replace(r#""serve""#, r#"/* keep */ "serve""#)
+        } else {
+            original.to_owned()
+        };
+        fs::write(target, &original).unwrap();
+        fs::write(sibling, sibling_contents).unwrap();
+
+        let flags = ["--opencode-file", choice];
+        assert!(!update_opencode(dir.path(), &[]).status.success());
+        assert_eq!(fs::read_to_string(target).unwrap(), original);
+        let result = update_opencode(dir.path(), &flags);
+        assert!(result.status.success(), "{result:?}");
+        let catalog = dir.path().join("catalog.yaml").canonicalize().unwrap();
+        let expected = original
+            .replace(r#""/old/api2mcp""#, &serde_json::json!(exe).to_string())
+            .replace(
+                r#""/old/catalog.yaml""#,
+                &serde_json::json!(catalog).to_string(),
+            );
+        assert_eq!(fs::read_to_string(target).unwrap(), expected);
+        assert_eq!(fs::read_to_string(sibling).unwrap(), sibling_contents);
+    }
+}
+
+#[test]
+fn opencode_selected_update_rejects_missing_foreign_remote_and_duplicate_registrations() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = dir.path().join("opencode");
+    fs::create_dir(&client).unwrap();
+    let json = client.join("opencode.json");
+    let jsonc = client.join("opencode.jsonc");
+    let own = r#"{"mcp":{"servers":{"api2mcp":{"type":"local","command":["api2mcp","serve","--config","old"]}}}}"#;
+    let remote = r#"{"mcp":{"servers":{"api2mcp":{"type":"remote","url":"https://example.com"}}}}"#;
+    let foreign = own.replace(r#"["api2mcp""#, r#"["other""#);
+
+    for (selected, sibling, error) in [
+        ("{}", "{}", "registration does not exist"),
+        (&foreign, "{}", "Conflicting OpenCode registration"),
+        (remote, "{}", "Conflicting OpenCode registration"),
+        (own, remote, "other global configuration file"),
+    ] {
+        fs::write(&json, sibling).unwrap();
+        fs::write(&jsonc, selected).unwrap();
+        let result = update_opencode(dir.path(), &["--opencode-file", "jsonc"]);
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains(error),
+            "{result:?}"
+        );
+        assert_eq!(fs::read_to_string(&json).unwrap(), sibling);
+        assert_eq!(fs::read_to_string(&jsonc).unwrap(), selected);
+    }
+
+    fs::remove_file(&jsonc).unwrap();
+    let result = update_opencode(dir.path(), &["--opencode-file", "jsonc"]);
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .contains("Selected OpenCode configuration file does not exist")
+    );
+    assert_eq!(fs::read_to_string(&json).unwrap(), remote);
+    assert!(!jsonc.exists());
+}
+
+#[test]
 fn opencode_rejects_conflicts_invalid_types_and_duplicate_keys_without_writing() {
     let dir = tempfile::tempdir().unwrap();
     let client = dir.path().join("opencode");
