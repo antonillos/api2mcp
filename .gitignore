@@ -3,3 +3,6 @@
 /tests/collections/
 .api2mcp/
 .DS_Store
+
+# Graphify knowledge graph outputs
+graphify-out/
