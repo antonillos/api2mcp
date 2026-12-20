@@ -1,0 +1,14 @@
+.gitignore
+  h_b22ae856ec9caf 6-8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.6",
+  "base_commit_sha": "6f6b888f01f0d4b5a099fb01d67c74911b2fd8df",
+  "prompts": {},
+  "humans": {
+    "h_b22ae856ec9caf": {
+      "author": "antonillos <305277+antonillos@users.noreply.github.com>"
+    }
+  }
+}
