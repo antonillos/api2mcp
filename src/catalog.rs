@@ -30,6 +30,8 @@ pub struct Catalog {
 struct Connection {
     #[serde(skip_serializing_if = "Option::is_none")]
     url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    doctor_path: Option<String>,
     #[serde(default)]
     oauth: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -197,6 +199,23 @@ impl Catalog {
             skipped,
             requests,
         ))
+    }
+
+    pub fn set_doctor_path(&mut self, path: String) -> Result<()> {
+        let url = self.doctor_base()?;
+        crate::doctor::build_operation(url, &path)?;
+        self.connection.doctor_path = Some(path);
+        Ok(())
+    }
+
+    fn doctor_base(&self) -> Result<&str> {
+        if self.tools.contains_key("doctor") {
+            return Err("Reserved doctor tool name when doctor_path is configured");
+        }
+        self.connection
+            .url
+            .as_deref()
+            .ok_or("doctor_path requires connection.url")
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self> {
@@ -397,6 +416,16 @@ impl Catalog {
             op.require_each_call = matches!(rule.confirmation, Confirmation::Required);
             op.confirm |= op.require_each_call;
         }
+        self.add_doctor(profile, &mut ops)?;
         Ok(ops)
+    }
+
+    fn add_doctor(&self, profile: Option<&str>, ops: &mut Vec<Operation>) -> Result<()> {
+        if let Some(path) = &self.connection.doctor_path {
+            let url = self.doctor_base()?;
+            let doctor = crate::doctor::operation(url, path, profile.unwrap_or(&self.name), ops)?;
+            ops.push(doctor);
+        }
+        Ok(())
     }
 }

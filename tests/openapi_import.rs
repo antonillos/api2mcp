@@ -6,6 +6,10 @@ use std::{
 };
 
 fn import(file: &Path, catalog: &Path) -> Output {
+    import_with_options(file, catalog, &[])
+}
+
+fn import_with_options(file: &Path, catalog: &Path, options: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_api2mcp"))
         .arg("import")
         .arg(file)
@@ -19,6 +23,7 @@ fn import(file: &Path, catalog: &Path) -> Output {
             "--output",
         ])
         .arg(catalog)
+        .args(options)
         .output()
         .unwrap()
 }
@@ -80,7 +85,7 @@ fn openapi_existing_selection_ignores_unselectable_operation_ids() {
         .output()
         .unwrap();
     assert!(validation.status.success(), "{validation:?}");
-    assert_openapi_serves_selection(&catalog);
+    assert_openapi_serves_selection(&catalog, false);
 
     document["paths"]["/other"]["get"]["operationId"] = serde_json::json!("listWidgets");
     fs::write(&file, document.to_string()).unwrap();
@@ -93,7 +98,36 @@ fn openapi_existing_selection_ignores_unselectable_operation_ids() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("Unknown or ambiguous operation"));
 }
 
-fn assert_openapi_serves_selection(catalog: &Path) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn catalog_doctor_is_opt_in_and_returns_a_compact_health_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("openapi.json");
+    let catalog = dir.path().join("catalog.json");
+    fs::write(&file, include_str!("openapi-3.0.2.json")).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/api", listener.local_addr().unwrap());
+    let invalid = import_with_options(
+        &file,
+        &catalog,
+        &["--base-url", &url, "--doctor-path", "/../escape"],
+    );
+    assert!(!invalid.status.success());
+    assert!(!catalog.exists());
+    let imported = import_with_options(
+        &file,
+        &catalog,
+        &["--base-url", &url, "--doctor-path", "/status"],
+    );
+    assert!(imported.status.success(), "{imported:?}");
+    let app = axum::Router::new().route(
+        "/api/status",
+        axum::routing::get(|| async { "private-body" }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    assert_openapi_serves_selection(&catalog, true);
+}
+
+fn assert_openapi_serves_selection(catalog: &Path, doctor: bool) {
     use serde_json::{Value, json};
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_api2mcp"))
@@ -123,6 +157,17 @@ fn assert_openapi_serves_selection(catalog: &Path) {
     let list = send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
     let tools = list["result"]["tools"].as_array().unwrap();
     assert!(tools.iter().any(|tool| tool["name"] == "listWidgets"));
+    assert_eq!(tools.iter().any(|tool| tool["name"] == "doctor"), doctor);
+    if doctor {
+        let reply = send(
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"doctor","arguments":{}}}),
+        );
+        let result = &reply["result"]["structuredContent"];
+        assert_eq!(result["status"], 200, "{reply}");
+        assert_eq!(result["environment"], "widgets");
+        assert_eq!(result["result"], "ok");
+        assert!(!reply.to_string().contains("private-body"));
+    }
     drop(stdin);
     assert!(child.wait().unwrap().success());
 }

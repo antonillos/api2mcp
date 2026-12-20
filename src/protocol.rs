@@ -68,7 +68,7 @@ struct Once {
 rmcp::elicit_safe!(Once);
 rmcp::elicit_safe!(Approval);
 
-fn failure(error: &str) -> CallToolResult {
+pub(crate) fn failure(error: &str) -> CallToolResult {
     error_result(error, None, None)
 }
 
@@ -195,6 +195,10 @@ impl Api {
         self.execute(op, request).await
     }
 
+    fn has_confirmation_tool(&self) -> bool {
+        self.server.tools.iter().any(|op| op.confirm)
+    }
+
     fn needs_confirmation(&self, op: &crate::import::Operation) -> bool {
         op.confirm && (op.require_each_call || !self.source.grant(op).saved())
     }
@@ -298,11 +302,14 @@ impl ServerHandler for Api {
                     format!("{} {}", op.method, op.path),
                     Arc::new(op.schema.as_object().unwrap().clone()),
                 );
+                if op.doctor_environment.is_some() {
+                    return crate::doctor::tool(op);
+                }
                 tool.output_schema = Some(output_schema());
                 tool
             })
             .collect();
-        if self.server.tools.iter().any(|op| op.confirm) {
+        if self.has_confirmation_tool() {
             let mut confirmation = Tool::new(
                 self.confirmation_tool.clone(),
                 "Resolve a pending REST request. Ask the user first and pass their explicit decision.",
@@ -331,7 +338,7 @@ impl ServerHandler for Api {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let args = Value::Object(params.arguments.unwrap_or_default());
-        if params.name == self.confirmation_tool && self.server.tools.iter().any(|op| op.confirm) {
+        if params.name == self.confirmation_tool && self.has_confirmation_tool() {
             return Ok(self.resolve(args).await.into());
         }
         let operation = self
@@ -341,6 +348,11 @@ impl ServerHandler for Api {
             .position(|op| op.name == params.name)
             .ok_or_else(|| ErrorData::invalid_params("Unknown tool", None))?;
         let op = &self.server.tools[operation];
+        if let Some(environment) = &op.doctor_environment {
+            return Ok(crate::doctor::run(&self.server, op, environment, &args)
+                .await
+                .into());
+        }
         let request = match self.server.prepare(op, &args) {
             Ok(request) => request,
             Err(error) => return Ok(failure(error).into()),

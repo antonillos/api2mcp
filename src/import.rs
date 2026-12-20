@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 
 pub struct Operation {
     pub name: String,
+    pub doctor_environment: Option<String>,
     pub headers: reqwest::header::HeaderMap,
     pub auth: Option<reqwest::header::HeaderValue>,
     pub confirm: bool,
@@ -49,7 +50,7 @@ fn base_url(base: &str) -> Result<Url> {
     Ok(base)
 }
 
-fn operation(name: &str, method: &str, base: &str, path: &str) -> Result<Operation> {
+pub(crate) fn operation(name: &str, method: &str, base: &str, path: &str) -> Result<Operation> {
     if !valid_tool_name(name) {
         return Err("Invalid tool name");
     }
@@ -60,6 +61,7 @@ fn operation(name: &str, method: &str, base: &str, path: &str) -> Result<Operati
     }
     Ok(Operation {
         name: name.into(),
+        doctor_environment: None,
         headers: Default::default(),
         auth: None,
         confirm: method != "GET",

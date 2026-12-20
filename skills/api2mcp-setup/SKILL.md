@@ -30,6 +30,8 @@ Use the original YAML/JSON at its existing absolute path; import does not requir
 
 For OpenAPI Path Items, Parameters and Request Bodies, api2mcp resolves same-document JSON Pointer `$ref` values such as `#/components/parameters/Limit`. References to other files or URLs are rejected in those positions. If import reports an external reference, ask for a reviewed self-contained definition before retrying.
 
+Before importing a new catalog, use the client's interactive question dialog, if available, to offer connection diagnostics through `doctor` or to skip. Tell the user they can skip now and configure `doctor` later. Use a documented health route under the approved API base URL and ask for the exact path if needed. If the user opts in, include `--doctor-path /status` with that approved path in the initial import, before registering the MCP. If they skip, omit the flag. Import does not run the probe.
+
 After the user has chosen Project or Global storage, run exactly one matching import command. Use the exact user-approved HTTPS REST base URL; do not infer a production/staging destination from the definition. Omit `--base-url` only when the local definition already declares the exact approved HTTPS destination. For authenticated catalogs, ensure the resulting base URL is HTTPS.
 
 ```sh
@@ -57,13 +59,21 @@ api2mcp list --config /absolute/path/to/catalog.yaml
 api2mcp validate --config /absolute/path/to/catalog.yaml
 ```
 
-The CLI `list` and `validate` commands read local files and do not call the REST API. The `--token-env` availability message reports whether the variable is defined. Use `validate` to check whether the credential can be used. Review the selected IDs, methods, paths, and `connection.url`; stop and ask if anything differs from the user's approved scope.
+The CLI `list` and `validate` commands read local files and do not call the REST API. The `--token-env` availability message reports whether the variable is defined. Use `validate` to check local credential loading. Only a live request can test service access. Review the selected IDs, methods, paths, and `connection.url`; stop and ask if anything differs from the user's approved scope.
 
 Do not start `api2mcp serve` or request MCP protocol `tools/list` unless the user separately authorizes exposing the selected tools to the chosen client and API environment. Do not invoke an API tool without explicit authorization for that operation and destination. MCP confirmation governs individual API calls; it does not replace the user's authorization to configure or connect the server.
 
 When reporting timings for an authorized REST tool call, label the `elapsed_ms` response field as api2mcp HTTP time. It covers the HTTP attempt through response processing. Label timings measured by the MCP client as MCP round-trip time. Report each separately when available and mark missing or null measurements as unavailable. Never estimate one from the other.
 
 When a tool returns a pending `confirmation`, display its message and ask the user to choose **Confirm** or **Cancel**. Include **Confirm always** only if `allowAlways` is true. Explain that this permits future calls with any arguments for this catalog, profile, listener, operation, method, base URL and route. Wait for the user's explicit choice. Call `confirmation.tool` with its token and `confirm: true` for one call or `confirm: false` for cancellation. Add `always: true` only for an explicit **Confirm always** choice together with `confirm: true`. Never infer permanent approval from a previous confirmation or setup permission. Use `api2mcp approvals list` to inspect saved approvals and `api2mcp approvals revoke APPROVAL_ID` to remove a specific approval at the user's request.
+
+## Diagnose a connection on request
+
+For an explicitly authorized live check, verify that the MCP `doctor` description identifies the built-in health GET (“Only on user request, send one health GET”). A catalog may have an unrelated operation named `doctor`. If the description is missing or ambiguous, stop and clarify before calling. Invoke the verified probe once with `{}`. If unavailable, ask before configuring `connection.doctor_path` (for example, `/status`). This adds a GET endpoint under `connection.url` for all profiles after restart. Confirm the route and audience first.
+
+Summarize the environment, outcome, HTTP status when present, and one suggested action in a sentence. For example, “PRE timed out after 30 seconds. Check the VPN from the OpenCode environment.” A 401 suggests checking credentials and a 403 suggests checking access. Neither proves token expiry. Success only covers the health endpoint.
+
+If asked for details, explain the existing `result`, `status`, `elapsed_ms` and `action`. Diagnostic timing ends at response headers or failure. Only repeat the request if the user asks for a fresh check.
 
 ## Optional client registration
 
