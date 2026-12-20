@@ -217,40 +217,37 @@ fn assert_doctor_activation(catalog: &Path, structured: bool) {
         result["result"]["structuredContent"]["result"],
         "not_configured"
     );
-    let prompt = send(config(3));
-    assert_eq!(prompt["method"], "elicitation/create", "{prompt}");
-    let reply = send(json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"decline"}}));
-    assert_eq!(reply["result"]["isError"], true, "{reply}");
-    assert_eq!(fs::read(catalog).unwrap(), original);
-    let reply = if structured {
-        let start = |id| {
-            let mut request = config(id);
-            request["params"]["arguments"]["structured"] = json!(true);
-            request
-        };
-        let confirmation =
-            |reply: Value| reply["result"]["structuredContent"]["confirmation"].clone();
-        let resolve = |id, pending: &Value, confirm| {
-            json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
-            "params":{"name":pending["tool"],"arguments":{"token":pending["token"],"confirm":confirm}}})
-        };
-        let pending = confirmation(send(start(10)));
+    let confirmation = |reply: Value| {
+        assert!(reply.get("method").is_none(), "{reply}");
+        let pending = reply["result"]["structuredContent"]["confirmation"].clone();
         assert_eq!(pending["allowAlways"], false);
-        assert_eq!(fs::read(catalog).unwrap(), original);
-        let rejection = send(resolve(11, &pending, false));
-        assert_eq!(rejection["result"]["isError"], true, "{rejection}");
-        let replay = send(resolve(12, &pending, true));
-        assert_eq!(replay["result"]["isError"], true, "{replay}");
-        assert_eq!(fs::read(catalog).unwrap(), original);
-        let pending = confirmation(send(start(13)));
-        send(resolve(14, &pending, true))
-    } else {
-        let prompt = send(config(4));
-        assert_eq!(prompt["method"], "elicitation/create", "{prompt}");
-        send(
-            json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"accept","content":{"confirm":true}}}),
-        )
+        assert!(pending["token"].is_string());
+        pending
     };
+    let resolve = |id, pending: &Value, confirm, always| {
+        json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+        "params":{"name":pending["tool"],"arguments":{"token":pending["token"],"confirm":confirm,"always":always}}})
+    };
+    let pending = confirmation(send(config(3)));
+    assert_eq!(fs::read(catalog).unwrap(), original);
+    let rejection = send(resolve(10, &pending, false, false));
+    assert_eq!(rejection["result"]["isError"], true, "{rejection}");
+    let replay = send(resolve(11, &pending, true, false));
+    assert_eq!(
+        replay["result"]["structuredContent"]["error"],
+        "Confirmation expired, unknown or already used; call the original tool again"
+    );
+    let pending = confirmation(send(config(12)));
+    let permanent = send(resolve(13, &pending, true, true));
+    assert_eq!(
+        permanent["result"]["structuredContent"]["error"],
+        "Doctor activation does not support permanent approval"
+    );
+    assert_eq!(fs::read(catalog).unwrap(), original);
+    let mut request = config(14);
+    request["params"]["arguments"]["structured"] = json!(structured);
+    let pending = confirmation(send(request));
+    let reply = send(resolve(15, &pending, true, false));
     assert_eq!(
         reply["result"]["structuredContent"]["result"], "configured",
         "{reply}"

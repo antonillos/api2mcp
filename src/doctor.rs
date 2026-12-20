@@ -86,7 +86,7 @@ impl Activation {
 pub fn configuration_tool() -> Tool {
     Tool::new("configure_doctor", "Enable the catalog health probe with user confirmation. Does not send a request.",
         Arc::new(json!({"type":"object","required":["path"],"additionalProperties":false,
-            "properties":{"path":{"type":"string","description":"Documented health path under the catalog base URL"},"structured":{"type":"boolean","description":"Use a structured confirmation for clients that cannot display MCP forms"}}}).as_object().unwrap().clone()))
+            "properties":{"path":{"type":"string","description":"Documented health path under the catalog base URL"},"structured":{"type":"boolean","description":"Accepted for compatibility. Doctor activation always uses structured confirmation"}}}).as_object().unwrap().clone()))
 }
 
 pub fn operation(

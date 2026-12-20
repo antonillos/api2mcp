@@ -189,8 +189,12 @@ impl Api {
             .lock()
             .ok()
             .and_then(|mut pending| pending.remove(&answer.token));
-        let Some(entry) = entry.filter(|entry| answer.confirm && entry.expires > Instant::now())
-        else {
+        let Some(entry) = entry.filter(|entry| entry.expires > Instant::now()) else {
+            return failure(
+                "Confirmation expired, unknown or already used; call the original tool again",
+            );
+        };
+        if !answer.confirm {
             return failure("Request not confirmed");
         };
         match entry.action {
@@ -198,7 +202,10 @@ impl Api {
                 self.approve(&self.server.tools[operation], request, answer.always)
                     .await
             }
-            PendingAction::Doctor(path) => match self.doctor.as_ref().filter(|_| !answer.always) {
+            PendingAction::Doctor(_) if answer.always => {
+                failure("Doctor activation does not support permanent approval")
+            }
+            PendingAction::Doctor(path) => match &self.doctor {
                 Some(doctor) => save_doctor(doctor, path),
                 None => failure("Doctor activation not confirmed"),
             },
@@ -222,15 +229,10 @@ impl Api {
         self.execute(op, request).await
     }
 
-    async fn call_doctor_tool(
-        &self,
-        name: &str,
-        args: &Value,
-        context: &RequestContext<RoleServer>,
-    ) -> Option<CallToolResult> {
+    async fn call_doctor_tool(&self, name: &str, args: &Value) -> Option<CallToolResult> {
         let doctor = self.doctor.as_ref()?;
         match name {
-            "configure_doctor" => Some(configure_doctor(self, doctor, args, context).await),
+            "configure_doctor" => Some(configure_doctor(self, doctor, args)),
             "doctor" => Some(doctor.run(&self.server, args).await),
             _ => None,
         }
@@ -388,7 +390,7 @@ impl ServerHandler for Api {
         if params.name == self.confirmation_tool && self.has_confirmation_tool() {
             return Ok(self.resolve(args).await.into());
         }
-        if let Some(result) = self.call_doctor_tool(&params.name, &args, &context).await {
+        if let Some(result) = self.call_doctor_tool(&params.name, &args).await {
             return Ok(result.into());
         }
         let operation = self
@@ -418,40 +420,20 @@ impl ServerHandler for Api {
 #[serde(deny_unknown_fields)]
 struct DoctorConfiguration {
     path: String,
-    #[serde(default)]
-    structured: bool,
+    #[serde(default, rename = "structured")]
+    _structured: bool,
 }
 
-async fn configure_doctor(
-    api: &Api,
-    doctor: &crate::doctor::Activation,
-    args: &Value,
-    context: &RequestContext<RoleServer>,
-) -> CallToolResult {
-    let Ok(DoctorConfiguration { path, structured }) = DoctorConfiguration::deserialize(args)
-    else {
+fn configure_doctor(api: &Api, doctor: &crate::doctor::Activation, args: &Value) -> CallToolResult {
+    let Ok(DoctorConfiguration { path, .. }) = DoctorConfiguration::deserialize(args) else {
         return failure("Expected a health path and optional structured flag");
     };
     if let Err(error) = doctor.validate_path(&path) {
         return failure(error);
     }
     let prompt = format!("Enable doctor for future health requests to {path} in this catalog?");
-    if api.structured || structured {
-        return api
-            .pending_action(PendingAction::Doctor(path), prompt, false)
-            .unwrap_or_else(failure);
-    }
-    match context
-        .peer
-        .elicit_with_timeout::<Once>(prompt.clone(), Some(CONFIRMATION_TTL))
-        .await
-    {
-        Ok(Some(Once { confirm: true })) => save_doctor(doctor, path),
-        Err(rmcp::service::ElicitationError::CapabilityNotSupported) => api
-            .pending_action(PendingAction::Doctor(path), prompt, false)
-            .unwrap_or_else(failure),
-        _ => failure("Doctor activation not confirmed"),
-    }
+    api.pending_action(PendingAction::Doctor(path), prompt, false)
+        .unwrap_or_else(failure)
 }
 
 fn save_doctor(doctor: &crate::doctor::Activation, path: String) -> CallToolResult {
