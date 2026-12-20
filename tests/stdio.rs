@@ -96,6 +96,47 @@ fn sends_encoded_request() {
 }
 
 #[test]
+fn http_errors_return_status_and_body() {
+    for (length, body, data) in [
+        (21, r#"{"error":"Not found"}"#, json!({"error":"Not found"})),
+        (9, "Not found", json!("Not found")),
+        (0, "", Value::Null),
+        (20, "truncated", Value::Null),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            for header in BufReader::new(&socket).lines() {
+                if header.unwrap().is_empty() {
+                    break;
+                }
+            }
+            write!(
+                socket,
+                "HTTP/1.1 404 Not Found\r\nContent-Length: {length}\r\n\r\n{body}"
+            )
+            .unwrap();
+        });
+        let replies = session("examples/pets.yaml", "getPet", &base, json!({"id":"42"}));
+        worker.join().unwrap();
+        let result = &replies[3]["result"];
+        assert_eq!(result["isError"], true);
+        let response = &result["structuredContent"];
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["status"], 404);
+        assert_eq!(response.get("data"), Some(&data));
+        let error = if length == body.len() {
+            "API returned a non-success status"
+        } else {
+            "Invalid API response"
+        };
+        assert_eq!(response["error"], error);
+        assert!(response["elapsed_ms"].as_u64().is_some());
+    }
+}
+
+#[test]
 fn transport_failure_reports_elapsed_time() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());

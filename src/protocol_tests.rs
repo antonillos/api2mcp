@@ -40,11 +40,11 @@ fn requires_a_single_matching_bearer_header_and_no_origin() {
 }
 
 #[test]
-fn unauthorized_response_advises_renewal_without_exposing_upstream_data() {
+fn unauthorized_response_advises_renewal_and_returns_upstream_data() {
     let result = super::tool_response(
         Ok((
             StatusCode::UNAUTHORIZED,
-            serde_json::json!({"message": "upstream-only detail"}),
+            Ok(serde_json::json!({"message": "upstream detail"})),
         )),
         12,
     );
@@ -55,5 +55,5 @@ fn unauthorized_response_advises_renewal_without_exposing_upstream_data() {
     let message = response["error"].as_str().unwrap();
     assert!(message.contains("If your token has expired"));
     assert!(message.contains("restart the api2mcp server"));
-    assert!(!response.to_string().contains("upstream-only detail"));
+    assert_eq!(response["data"]["message"], "upstream detail");
 }

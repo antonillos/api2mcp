@@ -471,24 +471,31 @@ fn output_schema() -> Arc<serde_json::Map<String, Value>> {
 }
 
 fn tool_response(
-    result: Result<(reqwest::StatusCode, Value), &'static str>,
+    result: Result<(StatusCode, Result<Value, &'static str>), &'static str>,
     elapsed_ms: u64,
 ) -> CallToolResult {
     match result {
-        Ok((status, data)) if status.is_success() => CallToolResult::structured(
+        Ok((status, Ok(data))) if status.is_success() => CallToolResult::structured(
             json!({"ok":true,"status":status.as_u16(),"elapsed_ms":elapsed_ms,"data":data}),
         ),
-        Ok((StatusCode::UNAUTHORIZED, _)) => error_result(
-            "API returned 401 Unauthorized. If your token has expired, renew it and restart the api2mcp server (or restart its MCP client).",
-            Some(StatusCode::UNAUTHORIZED.as_u16()),
-            Some(elapsed_ms),
-        ),
-        Ok((status, _)) => error_result(
-            "API returned a non-success status",
-            Some(status.as_u16()),
-            Some(elapsed_ms),
-        ),
+        Ok((status, body)) => {
+            let (data, error) = match body {
+                Ok(data) => (data, http_status_error(status)),
+                Err(error) => (Value::Null, error),
+            };
+            CallToolResult::structured_error(
+                json!({"ok":false,"status":status.as_u16(),"elapsed_ms":elapsed_ms,"data":data,"error":error}),
+            )
+        }
         Err(error) => error_result(error, None, Some(elapsed_ms)),
+    }
+}
+
+fn http_status_error(status: StatusCode) -> &'static str {
+    if status == StatusCode::UNAUTHORIZED {
+        "API returned 401 Unauthorized. If your token has expired, renew it and restart the api2mcp server (or restart its MCP client)."
+    } else {
+        "API returned a non-success status"
     }
 }
 
