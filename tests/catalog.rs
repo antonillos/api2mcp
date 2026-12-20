@@ -77,7 +77,10 @@ impl Catalog {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["health", "doctor", "configure_doctor"]);
+        assert_eq!(
+            names,
+            ["health", "doctor", "configure_doctor", "confirm_request"]
+        );
         let denied = send(
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"reset","arguments":{}}}),
         );

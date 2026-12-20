@@ -90,8 +90,15 @@ const MAX_PENDING: usize = 32;
 
 struct Pending {
     expires: Instant,
-    operation: usize,
-    request: reqwest::Request,
+    action: PendingAction,
+}
+
+enum PendingAction {
+    Request {
+        operation: usize,
+        request: reqwest::Request,
+    },
+    Doctor(String),
 }
 
 struct Api {
@@ -124,10 +131,24 @@ impl Api {
         operation: usize,
         request: reqwest::Request,
     ) -> Result<CallToolResult, &'static str> {
+        let message = confirmation_prompt(&self.server.tools[operation], &request);
+        let allow_always = !self.server.tools[operation].require_each_call;
+        self.pending_action(
+            PendingAction::Request { operation, request },
+            message,
+            allow_always,
+        )
+    }
+
+    fn pending_action(
+        &self,
+        action: PendingAction,
+        message: String,
+        allow_always: bool,
+    ) -> Result<CallToolResult, &'static str> {
         let mut random = [0u8; 16];
         getrandom::fill(&mut random).map_err(|_| "Cannot create confirmation")?;
-        let token = u128::from_be_bytes(random);
-        let token = format!("{token:032x}");
+        let token = format!("{:032x}", u128::from_be_bytes(random));
         let mut pending = self
             .pending_requests
             .lock()
@@ -142,8 +163,8 @@ impl Api {
             "status": null,
             "elapsed_ms": null,
             "confirmation": {
-                "message": confirmation_prompt(&self.server.tools[operation], &request),
-                "allowAlways": !self.server.tools[operation].require_each_call,
+                "message": message,
+                "allowAlways": allow_always,
                 "tool": self.confirmation_tool,
                 "token": token,
                 "expiresInSeconds": CONFIRMATION_TTL.as_secs()
@@ -153,8 +174,7 @@ impl Api {
             token,
             Pending {
                 expires: now + CONFIRMATION_TTL,
-                operation,
-                request,
+                action,
             },
         );
         Ok(result)
@@ -173,12 +193,16 @@ impl Api {
         else {
             return failure("Request not confirmed");
         };
-        self.approve(
-            &self.server.tools[entry.operation],
-            entry.request,
-            answer.always,
-        )
-        .await
+        match entry.action {
+            PendingAction::Request { operation, request } => {
+                self.approve(&self.server.tools[operation], request, answer.always)
+                    .await
+            }
+            PendingAction::Doctor(path) => match self.doctor.as_ref().filter(|_| !answer.always) {
+                Some(doctor) => save_doctor(doctor, path),
+                None => failure("Doctor activation not confirmed"),
+            },
+        }
     }
 
     async fn approve(
@@ -206,14 +230,14 @@ impl Api {
     ) -> Option<CallToolResult> {
         let doctor = self.doctor.as_ref()?;
         match name {
-            "configure_doctor" => Some(configure_doctor(doctor, args, context).await),
+            "configure_doctor" => Some(configure_doctor(self, doctor, args, context).await),
             "doctor" => Some(doctor.run(&self.server, args).await),
             _ => None,
         }
     }
 
     fn has_confirmation_tool(&self) -> bool {
-        self.server.tools.iter().any(|op| op.confirm)
+        self.doctor.is_some() || self.server.tools.iter().any(|op| op.confirm)
     }
 
     fn needs_confirmation(&self, op: &crate::import::Operation) -> bool {
@@ -335,7 +359,7 @@ impl ServerHandler for Api {
         if self.has_confirmation_tool() {
             let mut confirmation = Tool::new(
                 self.confirmation_tool.clone(),
-                "Resolve a pending REST request. Ask the user first and pass their explicit decision.",
+                "Resolve a pending request or doctor activation. Ask the user first and pass their explicit decision.",
                 Arc::new(
                     json!({
                         "type":"object",
@@ -394,33 +418,46 @@ impl ServerHandler for Api {
 #[serde(deny_unknown_fields)]
 struct DoctorConfiguration {
     path: String,
+    #[serde(default)]
+    structured: bool,
 }
 
 async fn configure_doctor(
+    api: &Api,
     doctor: &crate::doctor::Activation,
     args: &Value,
     context: &RequestContext<RoleServer>,
 ) -> CallToolResult {
-    let Ok(DoctorConfiguration { path }) = DoctorConfiguration::deserialize(args) else {
-        return failure("Expected a health path and no other arguments");
+    let Ok(DoctorConfiguration { path, structured }) = DoctorConfiguration::deserialize(args)
+    else {
+        return failure("Expected a health path and optional structured flag");
     };
     if let Err(error) = doctor.validate_path(&path) {
         return failure(error);
     }
     let prompt = format!("Enable doctor for future health requests to {path} in this catalog?");
+    if api.structured || structured {
+        return api
+            .pending_action(PendingAction::Doctor(path), prompt, false)
+            .unwrap_or_else(failure);
+    }
     match context
         .peer
-        .elicit_with_timeout::<Once>(prompt, Some(CONFIRMATION_TTL))
+        .elicit_with_timeout::<Once>(prompt.clone(), Some(CONFIRMATION_TTL))
         .await
     {
-        Ok(Some(Once { confirm: true })) => doctor.configure(path).map_or_else(failure, |()| {
-            CallToolResult::structured(json!({"ok":true,"result":"configured"}))
-        }),
-        Err(rmcp::service::ElicitationError::CapabilityNotSupported) => {
-            failure("Client does not support user confirmation for doctor activation")
-        }
+        Ok(Some(Once { confirm: true })) => save_doctor(doctor, path),
+        Err(rmcp::service::ElicitationError::CapabilityNotSupported) => api
+            .pending_action(PendingAction::Doctor(path), prompt, false)
+            .unwrap_or_else(failure),
         _ => failure("Doctor activation not confirmed"),
     }
+}
+
+fn save_doctor(doctor: &crate::doctor::Activation, path: String) -> CallToolResult {
+    doctor.configure(path).map_or_else(failure, |()| {
+        CallToolResult::structured(json!({"ok":true,"result":"configured"}))
+    })
 }
 
 fn output_schema() -> Arc<serde_json::Map<String, Value>> {

@@ -128,7 +128,10 @@ async fn catalog_doctor_is_opt_in_and_returns_a_compact_health_result() {
     );
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     assert_openapi_serves_selection(&catalog, true);
-    assert_doctor_activation(&unconfigured);
+    let original = fs::read(&unconfigured).unwrap();
+    assert_doctor_activation(&unconfigured, false);
+    fs::write(&unconfigured, original).unwrap();
+    assert_doctor_activation(&unconfigured, true);
 }
 
 fn assert_openapi_serves_selection(catalog: &Path, doctor: bool) {
@@ -178,7 +181,7 @@ fn assert_openapi_serves_selection(catalog: &Path, doctor: bool) {
     assert!(child.wait().unwrap().success());
 }
 
-fn assert_doctor_activation(catalog: &Path) {
+fn assert_doctor_activation(catalog: &Path, structured: bool) {
     use serde_json::{Value, json};
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_api2mcp"))
@@ -219,11 +222,35 @@ fn assert_doctor_activation(catalog: &Path) {
     let reply = send(json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"decline"}}));
     assert_eq!(reply["result"]["isError"], true, "{reply}");
     assert_eq!(fs::read(catalog).unwrap(), original);
-    let prompt = send(config(4));
-    assert_eq!(prompt["method"], "elicitation/create", "{prompt}");
-    let reply = send(
-        json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"accept","content":{"confirm":true}}}),
-    );
+    let reply = if structured {
+        let start = |id| {
+            let mut request = config(id);
+            request["params"]["arguments"]["structured"] = json!(true);
+            request
+        };
+        let confirmation =
+            |reply: Value| reply["result"]["structuredContent"]["confirmation"].clone();
+        let resolve = |id, pending: &Value, confirm| {
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":pending["tool"],"arguments":{"token":pending["token"],"confirm":confirm}}})
+        };
+        let pending = confirmation(send(start(10)));
+        assert_eq!(pending["allowAlways"], false);
+        assert_eq!(fs::read(catalog).unwrap(), original);
+        let rejection = send(resolve(11, &pending, false));
+        assert_eq!(rejection["result"]["isError"], true, "{rejection}");
+        let replay = send(resolve(12, &pending, true));
+        assert_eq!(replay["result"]["isError"], true, "{replay}");
+        assert_eq!(fs::read(catalog).unwrap(), original);
+        let pending = confirmation(send(start(13)));
+        send(resolve(14, &pending, true))
+    } else {
+        let prompt = send(config(4));
+        assert_eq!(prompt["method"], "elicitation/create", "{prompt}");
+        send(
+            json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"accept","content":{"confirm":true}}}),
+        )
+    };
     assert_eq!(
         reply["result"]["structuredContent"]["result"], "configured",
         "{reply}"
