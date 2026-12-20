@@ -163,6 +163,15 @@ Each environment needs an explicit base URL and its own `allow` list. A tool is 
 
 Set `confirmation: required` on an environment to require a fresh confirmation for every call to that environment, including GET. The default, `auto`, prompts for mutating requests unless an approval for that tool already exists. Set `confirmation: once` on an environment or tool to prompt even for GET and offer **Confirm always**. **Confirm** permits only the current request. **Confirm always** saves approval for that tool in the current environment. If either the environment or tool uses `required`, every call needs a fresh confirmation. Prompts show the environment, HTTP method and destination before the REST request is sent. Cancel to stop the pending request.
 
+To replace just the production allow list, pass `--env production`. Repeat `--allow` for every operation to keep in that environment, or use `--none` to clear it.
+
+```sh
+api2mcp configure --config pets.yaml --env production --allow getPet
+api2mcp list --config pets.yaml --env production
+```
+
+The environment listing shows operations that are both allowed there and enabled globally. A profile selected at startup can restrict the tools further. Listing and configuring an environment work locally without contacting the API.
+
 ### Update a catalog
 
 After changing the definition referenced by `spec`, preview the changes, apply them and check the effective selection.

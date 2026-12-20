@@ -13,7 +13,7 @@ Each installation refreshes `SKILL.md` from the checkout when its contents diffe
 
 ## Confirm inputs and permissions
 
-1. Confirm the trusted local OpenAPI 3.x JSON/YAML or Postman Collection v2.1 path, catalog name, exact REST environment/base URL, and the operation IDs the user authorizes. Ask for missing information; never guess an environment, operation, or credential.
+1. Confirm the trusted local OpenAPI 3.x JSON/YAML or Postman Collection v2.1 path, catalog name, exact REST base URL for each requested environment, and the operation IDs the user authorizes in each environment. Ask for missing information; never guess an environment, operation, or credential.
 2. Use the original local definition path for import. Do not copy or stage the definition unless the user separately approves a reviewed copy. Keep private definitions and catalogs out of Git.
 3. Before writing any files, use the available user dialogue to offer **Project**, **Global**, and **Cancel**. Show the absolute storage directory and resulting `catalogs/NAME.yaml` path for each available scope. Project uses `.api2mcp` under the confirmed absolute project root. Global uses `$XDG_CONFIG_HOME/api2mcp` when `XDG_CONFIG_HOME` is absolute, or `$HOME/.config/api2mcp` otherwise. If dialogue is unavailable, ask in chat and wait. Cancellation ends setup without writing.
 4. Before writing inside a Git repository, verify that the destination is ignored and untracked. If not, ask the user to arrange exclusion or choose a path outside the repository; do not edit ignore rules. Avoid overwriting files or writing through symbolic links. Ask separately before staging a reviewed definition copy under `definitions/NAME/`; skip files that contain secrets. Keep private definitions and catalogs in user-controlled storage with restrictive permissions. Preserve existing ownership and modes; ask before changing permissions and never broaden access automatically.
@@ -44,6 +44,12 @@ Use `--scope global` instead of `--scope project --project-root ...` for Global 
 
 Use repeatable `--allow ID` only for exact operations the user approved. Apply least privilege and expose only explicitly authorized operations; do not enable writes without explicit authorization or assume that a GET is harmless. When the installation request limits access to GET operations, expose only the explicitly authorized GET operations. If IDs are unknown or unapproved, omit all `--allow` flags: imported operations remain disabled. Inspect them locally with `api2mcp list`, get the user's decision, then select only approved IDs with `api2mcp configure --config ABSOLUTE_CATALOG_PATH --allow ID`.
 
+## Configure PRE and PRO in one catalog
+
+When PRE and PRO share the same API definition, import one catalog and configure both under `environments`. Use one MCP registration for that catalog. Use lowercase environment names such as `pre` and `pro`, so tools are exposed as `pre.getStatus` and `pro.getStatus`.
+
+Review each base URL and put the credential references inside its environment block. For bearer credentials, use `headers.Authorization: Bearer {env:VARIABLE}` inside that block. Set the global tool selection to the union of operations authorized for any environment. Start each environment with `allow: []` until the user approves its operations. Set the approved list with `api2mcp configure --config ABSOLUTE_CATALOG_PATH --env ENV --allow ID` and repeat `--allow` for additional IDs. Use `--env ENV --none` to clear that environment. Inspect its effective selection with `api2mcp list --config ABSOLUTE_CATALOG_PATH --env ENV`. If every environment has an empty effective selection, wait for the user to approve an operation before validating for registration. Validate the catalog before registering it or changing an existing registration. Keep existing registrations until the user authorizes the specific change.
+
 ## Check diagnostics and inspect locally
 
 Never infer success from a printed catalog path or a command that appears to have run. Check the actual exit status, imported/skipped summary, and every diagnostic. Exit `0` means a complete import; exit `3` means a partial import and the catalog may already exist; exit `1` means a fatal error. Before retrying, verify whether the destination catalog was written and understand the diagnostic. Do not blindly retry or overwrite.
@@ -57,7 +63,7 @@ api2mcp list --config /absolute/path/to/catalog.yaml
 api2mcp validate --config /absolute/path/to/catalog.yaml
 ```
 
-The CLI `list` and `validate` commands read local files and do not call the REST API. The `--token-env` availability message reports whether the variable is defined. Use `validate` to check local credential loading. Only a live request can test service access. Review the selected IDs, methods, paths, and `connection.url`; stop and ask if anything differs from the user's approved scope.
+The CLI `list` and `validate` commands read local files and do not call the REST API. The `--token-env` availability message reports whether the variable is defined. Use `validate` to check local credential loading. Only a live request can test service access. Review the selected IDs, methods, paths, and each approved environment URL or the single `connection.url`; stop and ask if anything differs from the user's approved scope.
 
 Do not start `api2mcp serve` or request MCP protocol `tools/list` unless the user separately authorizes exposing the selected tools to the chosen client and API environment. Do not invoke an API tool without explicit authorization for that operation and destination. MCP confirmation governs individual API calls; it does not replace the user's authorization to configure or connect the server.
 

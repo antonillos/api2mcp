@@ -439,6 +439,32 @@ impl Catalog {
         Ok(())
     }
 
+    pub fn select_environment(&mut self, name: &str, ids: Vec<String>) -> Result<()> {
+        let environment = self
+            .environments
+            .get_mut(name)
+            .ok_or("Unknown environment")?;
+        if ids.iter().any(|id| !self.tools.contains_key(id)) {
+            return Err("Unknown operation ID");
+        }
+        if ids.iter().any(|id| name.len() + 1 + id.len() > 128) {
+            return Err("Qualified tool name exceeds 128 characters");
+        }
+        environment.allow = ids;
+        Ok(())
+    }
+
+    pub fn environment_selection(
+        &self,
+        name: &str,
+    ) -> Result<impl Iterator<Item = (&String, &Rule)>> {
+        let environment = self.environments.get(name).ok_or("Unknown environment")?;
+        Ok(self
+            .tools
+            .iter()
+            .filter(|(id, rule)| rule.enabled && environment.allow.contains(id)))
+    }
+
     fn encode(&self, path: &Path) -> Result<String> {
         if path.extension().is_some_and(|s| s == "json") {
             serde_json::to_string_pretty(self).map_err(|_| "Cannot encode JSON")

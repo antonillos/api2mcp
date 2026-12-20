@@ -123,6 +123,115 @@ fn import_is_opt_in_and_preserves_existing_selections() {
 }
 
 #[test]
+fn environment_selection_is_independent_and_lists_only_effective_operations() {
+    let (catalog, mut expected) = catalog_with_environment_selection();
+    catalog.run(
+        "configure",
+        &["--env", "staging", "--allow", "health", "--allow", "reset"],
+    );
+    expected["environments"]["staging"]["allow"] = json!(["health", "reset"]);
+    assert_eq!(catalog.read(), expected);
+
+    let staging = catalog.run("list", &["--env", "staging"]);
+    assert!(staging.starts_with("Environment staging\n"), "{staging}");
+    assert!(staging.contains("staging.health  GET "), "{staging}");
+    assert!(!staging.contains("reset"), "{staging}");
+    assert_eq!(
+        catalog.run("list", &["--env", "production"]),
+        "Environment production\n"
+    );
+
+    catalog.run("configure", &["--env", "production", "--allow", "health"]);
+    expected["environments"]["production"]["allow"] = json!(["health"]);
+    catalog.run("configure", &["--env", "staging", "--none"]);
+    expected["environments"]["staging"]["allow"] = json!([]);
+    assert_eq!(catalog.read(), expected);
+    assert_eq!(
+        catalog.run("list", &["--env", "staging"]),
+        "Environment staging\n"
+    );
+    assert!(
+        catalog
+            .run("list", &["--env", "production"])
+            .contains("production.health")
+    );
+}
+
+#[test]
+fn environment_selection_rejects_invalid_requests_without_writing() {
+    let (catalog, mut config) = catalog_with_environment_selection();
+    let long_id = "a".repeat(128);
+    config["tools"][&long_id] = config["tools"]["health"].clone();
+    fs::write(&catalog.0, serde_yaml_ng::to_string(&config).unwrap()).unwrap();
+    let original = fs::read(&catalog.0).unwrap();
+    let failures: &[(&str, &[&str], &str)] = &[
+        ("list", &["--env", "unknown"], "Unknown environment"),
+        (
+            "configure",
+            &["--env", "unknown", "--none"],
+            "Unknown environment",
+        ),
+        (
+            "configure",
+            &["--env", "staging", "--allow", "unknown"],
+            "Unknown operation ID",
+        ),
+        (
+            "configure",
+            &["--env", "staging", "--allow", &long_id],
+            "Qualified tool name exceeds 128 characters",
+        ),
+        ("configure", &["--env", "staging"], "required"),
+        (
+            "configure",
+            &["--env", "staging", "--none", "--allow", "health"],
+            "cannot be used with",
+        ),
+        (
+            "configure",
+            &[
+                "--env",
+                "staging",
+                "--none",
+                "--token-env",
+                "P2_TEST_UNUSED",
+                "--replace-auth",
+            ],
+            "cannot be used with",
+        ),
+    ];
+    for (action, args, expected) in failures {
+        let output = catalog.command(action).args(*args).output().unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(expected), "{stderr}");
+        assert_eq!(fs::read(&catalog.0).unwrap(), original);
+    }
+}
+
+fn catalog_with_environment_selection() -> (Catalog, Value) {
+    let catalog = Catalog::import("examples/collection.json");
+    catalog.run("configure", &["--allow", "health"]);
+    let mut config = catalog.read();
+    config["environments"] = json!({
+        "staging": {
+            "url": "https://staging.example.invalid",
+            "allow": ["reset"],
+            "confirmation": "required",
+            "headers": {"Authorization": "Bearer {env:P2_ENV_SELECTION_TOKEN}"},
+        },
+        "production": {
+            "url": "https://production.example.invalid",
+            "allow": ["reset"],
+            "confirmation": "auto",
+        },
+    });
+    config["profiles"] = json!({"reader": ["reset"]});
+    fs::write(&catalog.0, serde_yaml_ng::to_string(&config).unwrap()).unwrap();
+    (catalog, config)
+}
+
+#[test]
 fn profile_restricts_listing_and_direct_invocation() {
     let catalog = Catalog::import("examples/collection.json");
     catalog.run("configure", &["--allow", "health", "--allow", "reset"]);

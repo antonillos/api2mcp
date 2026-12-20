@@ -46,16 +46,22 @@ pub enum Command {
     List {
         #[arg(long)]
         config: PathBuf,
+        /// List effective operations for this environment before profile filtering
+        #[arg(long)]
+        env: Option<String>,
     },
     /// Replace the selection by ID or choose operations interactively
     Configure {
         #[arg(long)]
         config: PathBuf,
+        /// Replace only this environment's allowlist
+        #[arg(long, requires = "selection", conflicts_with_all = ["token_env", "replace_auth"])]
+        env: Option<String>,
         /// Enable only these operation IDs (repeatable)
-        #[arg(long, conflicts_with = "none")]
+        #[arg(long, group = "selection")]
         allow: Vec<String>,
-        /// Disable every operation
-        #[arg(long)]
+        /// Disable every operation in the selected scope
+        #[arg(long, group = "selection")]
         none: bool,
         /// Environment variable containing a bearer token
         #[arg(long)]
@@ -100,16 +106,26 @@ pub fn run(command: Command) -> Result<ExitCode, String> {
             token_env.as_deref(),
         ),
         Command::Update { config, dry_run } => update(&config, dry_run).map(success),
-        Command::List { config } => list_catalog(&config).map(success).map_err(String::from),
+        Command::List { config, env } => list_catalog(&config, env.as_deref())
+            .map(success)
+            .map_err(String::from),
         Command::Configure {
             config,
+            env,
             allow,
             none,
             token_env,
             replace_auth,
-        } => configure(&config, allow, none, token_env.as_deref(), replace_auth)
-            .map(success)
-            .map_err(String::from),
+        } => configure(
+            &config,
+            env.as_deref(),
+            allow,
+            none,
+            token_env.as_deref(),
+            replace_auth,
+        )
+        .map(success)
+        .map_err(String::from),
         Command::Validate { config, profile } => validate(config, profile).map(success),
     }
 }
@@ -193,11 +209,15 @@ fn update(config: &Path, dry_run: bool) -> Result<(), String> {
 
 fn configure(
     config: &Path,
+    env: Option<&str>,
     allow: Vec<String>,
     none: bool,
     token_env: Option<&str>,
     replace_auth: bool,
 ) -> Result<(), &'static str> {
+    if let Some(env) = env {
+        return configure_environment(config, env, allow);
+    }
     let mut catalog = read_for_configuration(config, token_env, replace_auth)?;
     if !configure_selection(&mut catalog, &allow, none, token_env.is_some())? {
         return Ok(());
@@ -270,9 +290,29 @@ fn validate(config: PathBuf, profile: Option<String>) -> Result<(), String> {
     Ok(())
 }
 
-fn list_catalog(path: &Path) -> Result<(), &'static str> {
+fn configure_environment(path: &Path, env: &str, allow: Vec<String>) -> Result<(), &'static str> {
+    let mut catalog = Catalog::read(path)?;
+    catalog.select_environment(env, allow)?;
+    catalog.save(path, false)?;
+    println!("Updated {}", path.display());
+    list_environment(&catalog, env)
+}
+
+fn list_catalog(path: &Path, env: Option<&str>) -> Result<(), &'static str> {
     let catalog = Catalog::read(path)?;
+    if let Some(env) = env {
+        return list_environment(&catalog, env);
+    }
     list(&catalog);
+    Ok(())
+}
+
+fn list_environment(catalog: &Catalog, env: &str) -> Result<(), &'static str> {
+    let operations = catalog.environment_selection(env)?;
+    println!("Environment {env}");
+    for (id, rule) in operations {
+        println!("{env}.{id}  {} {}", rule.method, rule.path);
+    }
     Ok(())
 }
 
