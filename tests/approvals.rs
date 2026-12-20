@@ -50,19 +50,11 @@ impl Session {
         self.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"deletePet","arguments":{"id":"42","q":"private-query","body":{"text":"private-body"}}}}))
     }
 
-    fn always(&mut self, native: bool) -> Value {
+    fn always(&mut self) -> Value {
         let prompt = self.call();
-        if native {
-            assert_eq!(
-                prompt["params"]["requestedSchema"]["properties"]["decision"]["type"], "string",
-                "{prompt}"
-            );
-            self.send(json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"accept","content":{"decision":"Confirm always"}}}))
-        } else {
-            let pending = &prompt["result"]["structuredContent"]["confirmation"];
-            assert_eq!(pending["allowAlways"], true, "{prompt}");
-            self.resolve(pending)
-        }
+        let pending = &prompt["result"]["structuredContent"]["confirmation"];
+        assert_eq!(pending["allowAlways"], true, "{prompt}");
+        self.resolve(pending)
     }
 
     fn resolve(&mut self, pending: &Value) -> Value {
@@ -82,7 +74,6 @@ fn command(home: &TempDir) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_api2mcp"));
     command
         .env("XDG_CONFIG_HOME", home.path())
-        .env_remove("API2MCP_CONFIRMATION")
         .current_dir(home.path());
     command
 }
@@ -128,7 +119,7 @@ fn round_trip(native: bool) {
             .unwrap();
         }
     });
-    let result = Session::new(&home, native, "first").always(native);
+    let result = Session::new(&home, native, "first").always();
     assert_eq!(result["result"]["_meta"]["status"], 200, "{result}");
     let grants = list(&home);
     assert_eq!(grants.as_object().unwrap().len(), 1);
@@ -180,7 +171,7 @@ fn round_trip(native: bool) {
 }
 
 #[test]
-fn native_approval_survives_restart() {
+fn structured_approval_survives_restart_with_form_capability() {
     round_trip(true);
 }
 
@@ -190,18 +181,18 @@ fn structured_approval_survives_restart() {
 }
 
 #[test]
-fn required_native_form_only_accepts_a_single_call() {
+fn required_approval_rejects_always_with_form_capability() {
     let home = tempfile::tempdir().unwrap();
     fixture(&home, "http://127.0.0.1:1", "required");
     let mut session = Session::new(&home, true, "first");
     let prompt = session.call();
-    let properties = &prompt["params"]["requestedSchema"]["properties"];
-    assert_eq!(properties["confirm"]["type"], "boolean");
-    assert!(properties.get("decision").is_none());
-    let reply = session.send(json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"accept","content":{"confirm":false}}}));
+    let confirmation = &prompt["result"]["structuredContent"]["confirmation"];
+    assert_eq!(confirmation["allowAlways"], false);
+    let reply = session.resolve(confirmation);
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
     assert_eq!(
         reply["result"]["structuredContent"]["error"],
-        "Request not confirmed"
+        "This operation requires confirmation on every call"
     );
     assert_eq!(list(&home), json!({}));
 }
@@ -217,7 +208,7 @@ fn symlinked_store_or_lock_blocks_permanent_approval() {
         let target = home.path().join("target");
         fs::write(&target, "{}").unwrap();
         std::os::unix::fs::symlink(&target, dir.join(name)).unwrap();
-        let result = Session::new(&home, false, "first").always(false);
+        let result = Session::new(&home, false, "first").always();
         assert_eq!(
             result["result"]["structuredContent"]["error"],
             "Cannot access saved approvals"
@@ -233,7 +224,7 @@ fn corrupt_approval_store_prevents_saving_and_sending() {
     let dir = home.path().join("api2mcp/approvals");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("grants.json"), "invalid").unwrap();
-    let result = Session::new(&home, false, "first").always(false);
+    let result = Session::new(&home, false, "first").always();
     assert_eq!(
         result["result"]["structuredContent"]["error"],
         "Cannot access saved approvals"

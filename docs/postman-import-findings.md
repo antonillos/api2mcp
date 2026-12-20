@@ -55,7 +55,8 @@ marked as CLI.
    calls, confirmed calls execute (both endpoints 200 with real data), declined calls
    error with `Request not confirmed` and zero HTTP traffic. Documentation plus the
    earlier feature closes the client-class gap; bridge-side elicitation support is
-   still the long-term fix on the OpenCode side.
+   still the long-term fix on the OpenCode side at the time of this investigation.
+   Current api2mcp uses structured confirmation for all clients without this setting.
 
 ## Regression checks (all green)
 

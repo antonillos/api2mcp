@@ -30,7 +30,6 @@ dependencies = [
  "native-tls",
  "reqwest",
  "rmcp",
- "schemars",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -1057,7 +1056,6 @@ dependencies = [
  "tracing",
  "unicode-general-category",
  "unicode-normalization",
- "url",
  "uuid",
 ]
 

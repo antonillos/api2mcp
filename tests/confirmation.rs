@@ -14,7 +14,7 @@ fn assert_no_request(listener: &TcpListener) {
     assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }
 
-fn delete_pet(answer: Option<Value>, approved: bool) {
+fn delete_pet(advertises_forms: bool, approved: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let address = listener.local_addr().unwrap();
@@ -38,8 +38,7 @@ fn delete_pet(answer: Option<Value>, approved: bool) {
         .unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
-    let use_structured_confirmation = answer.is_none();
-    let capabilities = if answer.is_some() {
+    let capabilities = if advertises_forms {
         json!({"elicitation":{"form":{}}})
     } else {
         json!({})
@@ -53,32 +52,19 @@ fn delete_pet(answer: Option<Value>, approved: bool) {
     let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"deletePet","arguments":{}}});
     writeln!(input, "{ready}\n{call}").unwrap();
 
-    if let Some(answer) = answer {
-        let prompt = read_message(&mut output);
-        assert_eq!(prompt["method"], "elicitation/create", "{prompt}");
-        assert_eq!(
-            prompt["params"]["requestedSchema"]["properties"]["decision"]["enum"],
-            json!(["Cancel", "Confirm", "Confirm always"]),
-            "{prompt}"
-        );
-        assert_no_request(&listener);
-        let response = json!({"jsonrpc":"2.0","id":prompt["id"],"result":answer});
-        writeln!(input, "{response}").unwrap();
-    }
-    if use_structured_confirmation {
-        let reply = read_message(&mut output);
-        let pending = &reply["result"]["structuredContent"];
-        assert_eq!(pending.get("elapsed_ms"), Some(&Value::Null));
-        let confirmation = &pending["confirmation"];
-        assert_eq!(confirmation["tool"], "confirm_request");
-        assert!(confirmation["token"].is_string());
-        assert_no_request(&listener);
-        let confirm = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
-            "name":confirmation["tool"],
-            "arguments":{"token":confirmation["token"],"confirm":approved}
-        }});
-        writeln!(input, "{confirm}").unwrap();
-    }
+    let reply = read_message(&mut output);
+    assert_eq!(reply["id"], 2, "{reply}");
+    let pending = &reply["result"]["structuredContent"];
+    assert_eq!(pending.get("elapsed_ms"), Some(&Value::Null));
+    let confirmation = &pending["confirmation"];
+    assert_eq!(confirmation["tool"], "confirm_request");
+    assert!(confirmation["token"].is_string());
+    assert_no_request(&listener);
+    let confirm = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+        "name":confirmation["tool"],
+        "arguments":{"token":confirmation["token"],"confirm":approved}
+    }});
+    writeln!(input, "{confirm}").unwrap();
     let worker = approved.then(|| {
         let listener = listener.try_clone().unwrap();
         listener.set_nonblocking(false).unwrap();
@@ -116,42 +102,16 @@ fn delete_pet(answer: Option<Value>, approved: bool) {
 }
 
 #[test]
-fn sends_delete_after_explicit_confirmation() {
-    delete_pet(
-        Some(json!({"action":"accept","content":{"confirm":true}})),
-        true,
-    );
-}
-
-#[test]
-fn native_decisions_confirm_once_or_cancel() {
-    for (decision, approved) in [("Confirm", true), ("Cancel", false), ("unknown", false)] {
-        delete_pet(
-            Some(json!({"action":"accept","content":{"decision":decision}})),
-            approved,
-        );
-    }
-}
-
-#[test]
-fn declined_delete_never_reaches_api() {
-    delete_pet(Some(json!({"action":"decline"})), false);
-}
-
-#[test]
-fn unchecked_confirmation_never_reaches_api() {
-    delete_pet(
-        Some(json!({"action":"accept","content":{"confirm":false}})),
-        false,
-    );
-}
-
-#[test]
-fn structured_confirmation_decline_never_reaches_api() {
-    delete_pet(None, false);
-}
-
-#[test]
 fn sends_delete_after_structured_confirmation() {
-    delete_pet(None, true);
+    delete_pet(false, true);
+}
+
+#[test]
+fn sends_delete_after_structured_confirmation_with_form_capability() {
+    delete_pet(true, true);
+}
+
+#[test]
+fn decline_never_reaches_api_with_form_capability() {
+    delete_pet(true, false);
 }

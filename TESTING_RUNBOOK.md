@@ -121,7 +121,7 @@ With an MCP client:
 4. Check `structuredContent` and the JSON text content, including `ok`, `status`, and `data` or `error`. A 204 response should have `status: 204` and `data: null`.
 5. For repeated query parameters, confirm the tool schema accepts an array and the request sends one query pair per array element.
 
-For POST, PUT, PATCH and DELETE, use a client that supports MCP form elicitation. Confirm the request in the client. Check that declining or failing to answer produces `isError: true` and no request in the mock log. Use disposable test data.
+For POST, PUT, PATCH and DELETE, inspect the pending `confirmation` in `structuredContent`. Verify that the mock log stays empty until you call `confirmation.tool` with the returned token and `confirm: true`. Use a fresh pending token to test `confirm: false`, and verify `isError: true` and no additional request in the mock log. Use disposable test data.
 
 ## Report the result
 

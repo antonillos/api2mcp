@@ -234,13 +234,17 @@ fn postman_folder_names_distinguish_tools_and_json_body_is_required() {
         );
         call(input, 4, "B.topics", json!({"body":{"title":"From MCP"}}));
         let prompt = read_message(output);
-        assert_eq!(prompt["method"], "elicitation/create", "{prompt}");
-        let answer = json!({
-            "jsonrpc":"2.0","id":prompt["id"],
-            "result":{"action":"accept","content":{"confirm":true}}
-        });
-        writeln!(input, "{answer}").unwrap();
-        assert_ok(output, 4);
+        assert_eq!(prompt["id"], 4, "{prompt}");
+        let pending = &prompt["result"]["structuredContent"]["confirmation"];
+        call(
+            input,
+            5,
+            pending["tool"].as_str().unwrap(),
+            json!({
+                "token": pending["token"], "confirm": true
+            }),
+        );
+        assert_ok(output, 5);
     });
     worker.join().unwrap();
 }

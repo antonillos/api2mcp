@@ -217,7 +217,6 @@ async fn mcp_switching_environments_sends_only_the_selected_https_token() {
                 .build()
                 .unwrap(),
         }),
-        false,
         Source::new(&args).unwrap(),
     );
 

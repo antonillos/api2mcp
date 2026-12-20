@@ -147,38 +147,25 @@ async fn remote_requires_bearer_and_serves_mcp() {
     let tools = Events::new(list).next().await;
     assert_eq!(tools["result"]["tools"][0]["name"], "reset", "{tools}");
 
-    let mut notifications = Events::new(
-        client
-            .get(url)
-            .bearer_auth("test-secret")
-            .header("Accept", "text/event-stream")
-            .header("Mcp-Session-Id", session.clone())
-            .header("MCP-Protocol-Version", "2025-11-25")
-            .send()
-            .await
-            .unwrap(),
-    );
     let call = request()
         .json(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"reset","arguments":{}}}))
         .send().await.unwrap();
-    let mut events = Events::new(call);
-    let prompt = tokio::select! {
-        message = notifications.next()=>message,
-        message = events.next()=>message,
-    };
-    assert_eq!(prompt["method"], "elicitation/create", "{prompt}");
-    assert_eq!(
-        prompt["params"]["requestedSchema"]["properties"]["decision"]["enum"],
-        json!(["Cancel", "Confirm", "Confirm always"])
-    );
+    let pending = Events::new(call).next().await;
+    assert_eq!(pending["id"], 3, "{pending}");
+    let confirmation = &pending["result"]["structuredContent"]["confirmation"];
+    assert_eq!(confirmation["allowAlways"], true);
     let decline = request()
-        .json(&json!({"jsonrpc":"2.0","id":prompt["id"],"result":{"action":"decline"}}))
+        .json(
+            &json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{
+                "name": confirmation["tool"],
+                "arguments": {"token": confirmation["token"], "confirm": false}
+            }}),
+        )
         .send()
         .await
         .unwrap();
-    assert_eq!(decline.status(), 202);
-    let reply = events.next().await;
-    assert_eq!(reply["id"], 3);
+    let reply = Events::new(decline).next().await;
+    assert_eq!(reply["id"], 4);
     assert_eq!(reply["result"]["isError"], true, "{reply}");
     assert_eq!(reply["result"]["structuredContent"]["ok"], false, "{reply}");
     assert_eq!(

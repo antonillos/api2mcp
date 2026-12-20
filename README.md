@@ -233,11 +233,9 @@ Local failures set `isError` and include an `error` message in `structuredConten
 {"ok":false,"status":null,"elapsed_ms":null,"error":"Request not confirmed"}
 ```
 
-With the default policy (auto), GET runs immediately. POST, PUT, PATCH and DELETE prompt before sending. With MCP form elicitation, choose **Cancel**, **Confirm** (once) or **Confirm always** within 60 seconds. Declining or dismissing prevents the request. Set `confirmation: required` to require a fresh confirmation on every call, including GET, even if an approval was previously saved.
+With the default policy (`auto`), GET runs immediately. POST, PUT, PATCH and DELETE require confirmation unless an approval already exists. Set `confirmation: once` to ask even for GET, or `confirmation: required` to ask on every call.
 
-Set `API2MCP_CONFIRMATION=structured` in the server process environment to use structured confirmation with clients that advertise forms but cannot display them, such as a tool bridge.
-
-When structured confirmation is selected or the client lacks form support, the tool returns a pending `confirmation` object in `structuredContent`. Show the user its `message`. Offer **Confirm**, **Cancel** and, only when `allowAlways` is true, **Confirm always**. Call the tool named in `confirmation.tool` with its `token` and the explicit decision. Pass `{"confirm":true}` for one call, `{"confirm":false}` to cancel or `{"confirm":true,"always":true}` for permanent approval. A token expires after 60 seconds and can be used once in the same MCP session. The prompt omits headers, query values and request bodies. Only grant tool access to trusted clients, as the client supplies the decision.
+When a call requires confirmation, the tool returns a pending `confirmation` object in `structuredContent`. Show the user its `message`. Offer **Confirm**, **Cancel** and, only when `allowAlways` is true, **Confirm always**. Call the tool named in `confirmation.tool` with its `token` and the explicit decision. Pass `{"confirm":true}` for one call, `{"confirm":false}` to cancel or `{"confirm":true,"always":true}` for permanent approval. A token expires after 60 seconds and can be used once in the same MCP session. The prompt omits headers, query values and request bodies. Only grant tool access to trusted clients, as the client supplies the decision.
 
 ### Saved approvals
 
@@ -279,7 +277,7 @@ Add this to your OpenCode v2 configuration, replacing the example hostname with 
 }
 ```
 
-If the OpenCode Code Mode bridge cannot present confirmation forms, launch the API2MCP server with `API2MCP_CONFIRMATION=structured`. For a local OpenCode registration, set the variable in the environment of the server command. For the remote registration above, set it in the server process on the proxy host. The client must show the pending confirmation and forward the user's decision as described above.
+api2mcp always returns structured confirmations, including for OpenCode and its Code Mode bridge. Remove the obsolete `API2MCP_CONFIRMATION` setting from existing registrations. The client must show the pending confirmation and forward the user's decision as described above.
 
 OpenCode expands the environment reference. All clients with this token can invoke every allowed tool. The server does not forward the incoming Authorization header to REST APIs. Configure a separate credential for outgoing requests if needed.
 
