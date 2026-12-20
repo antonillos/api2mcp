@@ -146,61 +146,75 @@ fn openapi_local_path_item_reference_imports_both_operations() {
 }
 
 #[test]
-fn openapi_int64_bounds_reject_invalid_numbers_before_saving() {
+fn openapi_int64_warns_for_each_omitted_bound_and_keeps_source() {
     let dir = tempfile::tempdir().unwrap();
     let mut document: serde_json::Value =
         serde_json::from_str(include_str!("openapi-3.0.2.json")).unwrap();
     document["components"]["schemas"]["Count"] = serde_json::json!({
         "type":"object","properties":{
-            "count":{"type":"integer","format":"int64","BOUND_FIELD":"BOUND_VALUE"}
+            "count":{"type":"integer","format":"int64","minimum":"LOWER","maximum":"UPPER"}
         }
     });
     let template = serde_json::to_string_pretty(&document).unwrap();
-    for (extension, bound, value, message) in [
-        (
-            "yaml",
-            "minimum",
-            "-9223372036854776000",
-            "YAML integer is outside the supported numeric range at line",
-        ),
-        (
-            "json",
-            "minimum",
-            "-9223372036854776000",
-            "OpenAPI int64 minimum",
-        ),
-        (
-            "yaml",
-            "minimum",
-            "9223372036854776000",
-            "OpenAPI int64 minimum",
-        ),
-        (
-            "yaml",
-            "maximum",
-            "9223372036854776000",
-            "OpenAPI int64 maximum",
-        ),
-        (
-            "json",
-            "maximum",
-            "18446744073709551616",
-            "OpenAPI int64 maximum",
-        ),
-    ] {
+    let minimum = "-9223372036854776000";
+    let maximum = "18446744073709551616";
+    let fixture = template
+        .replace("\"LOWER\"", minimum)
+        .replace("\"UPPER\"", maximum);
+
+    for extension in ["yaml", "json"] {
         let file = dir.path().join(format!("widgets.{extension}"));
-        let catalog = dir.path().join("catalog.json");
-        let fixture = template
-            .replace("BOUND_FIELD", bound)
-            .replace("\"BOUND_VALUE\"", value);
-        fs::write(&file, fixture).unwrap();
+        let catalog = dir.path().join(format!("catalog-{extension}.json"));
+        fs::write(&file, &fixture).unwrap();
         let output = import(&file, &catalog);
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.status.success(), "{output:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains(message), "{stderr}");
-        assert!(!stderr.contains(value), "{stderr}");
-        assert!(!catalog.exists());
+        for bound in ["minimum", "maximum"] {
+            let prefix = format!("Warning: Omitted OpenAPI int64 {bound}");
+            assert_eq!(stderr.matches(&prefix).count(), 1, "{stderr}");
+        }
+        assert!(
+            !stderr.contains(minimum) && !stderr.contains(maximum),
+            "{stderr}"
+        );
+        if extension == "yaml" {
+            assert_eq!(stderr.matches(" at line ").count(), 2, "{stderr}");
+            assert_eq!(stderr.matches(", column ").count(), 2, "{stderr}");
+        }
+        assert!(catalog.is_file());
+        assert_eq!(fs::read_to_string(file).unwrap(), fixture);
+        let validation = Command::new(env!("CARGO_BIN_EXE_api2mcp"))
+            .args(["validate", "--config"])
+            .arg(catalog)
+            .output()
+            .unwrap();
+        assert!(validation.status.success(), "{validation:?}");
     }
+}
+
+#[test]
+fn openapi_still_rejects_wide_yaml_in_non_schema_payloads() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("widgets.yaml");
+    let catalog = dir.path().join("catalog.json");
+    let mut document: serde_json::Value =
+        serde_json::from_str(include_str!("openapi-3.0.2.json")).unwrap();
+    document["x-sample"] = serde_json::json!({
+        "type":"integer","format":"int64","minimum":"LOWER"
+    });
+    document["components"]["schemas"]["Count"] = serde_json::json!({
+        "type":"integer","format":"int64","minimum":"LOWER"
+    });
+    let minimum = "-9223372036854776000";
+    let fixture = document.to_string().replace("\"LOWER\"", minimum);
+    fs::write(&file, &fixture).unwrap();
+    let output = import(&file, &catalog);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("YAML integer is outside the supported numeric range at line"));
+    assert!(!stderr.contains(minimum));
+    assert!(!stderr.contains("Omitted"));
+    assert!(!catalog.exists());
 }
 
 #[test]
@@ -218,9 +232,9 @@ fn openapi_int64_follows_nested_schema_references() {
     let catalog = dir.path().join("catalog.json");
     fs::write(&file, document.to_string()).unwrap();
     let output = import(&file, &catalog);
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("OpenAPI int64 maximum"));
-    assert!(!catalog.exists());
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Omitted OpenAPI int64 maximum"));
+    assert!(catalog.is_file());
 }
 
 #[test]
