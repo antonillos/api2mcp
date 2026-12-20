@@ -5,7 +5,6 @@ mod catalog_cli;
 mod config;
 #[cfg(test)]
 mod credential_tests;
-mod doctor;
 mod import;
 mod protocol;
 mod storage;

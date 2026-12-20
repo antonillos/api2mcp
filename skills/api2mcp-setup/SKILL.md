@@ -30,8 +30,6 @@ Use the original YAML/JSON at its existing absolute path; import does not requir
 
 For OpenAPI Path Items, Parameters and Request Bodies, api2mcp resolves same-document JSON Pointer `$ref` values such as `#/components/parameters/Limit`. References to other files or URLs are rejected in those positions. If import reports an external reference, ask for a reviewed self-contained definition before retrying.
 
-Before importing a new catalog, use the client's interactive question dialog, if available, to offer connection diagnostics through `doctor` or to skip. Tell the user they can skip now and configure `doctor` later. Use a documented health route under the approved API base URL and ask for the exact path if needed. If the user opts in, include `--doctor-path /status` with that approved path in the initial import, before registering the MCP. If they skip, omit the flag. Import does not run the probe.
-
 After the user has chosen Project or Global storage, run exactly one matching import command. Use the exact user-approved HTTPS REST base URL; do not infer a production/staging destination from the definition. Omit `--base-url` only when the local definition already declares the exact approved HTTPS destination. For authenticated catalogs, ensure the resulting base URL is HTTPS.
 
 ```sh
@@ -66,16 +64,6 @@ Do not start `api2mcp serve` or request MCP protocol `tools/list` unless the use
 When reporting timings for an authorized REST tool call, label `_meta.elapsed_ms` as api2mcp HTTP time. For a local failure, read `structuredContent.elapsed_ms`. It covers the HTTP attempt through response processing. Label timings measured by the MCP client as MCP round-trip time. Report each separately when available and mark missing or null measurements as unavailable. Never estimate one from the other.
 
 When a tool returns a pending `confirmation`, display its message and ask the user to choose **Confirm** or **Cancel**. Include **Confirm always** only if `allowAlways` is true. Explain that this permits future calls with any arguments for this catalog, profile, listener, operation, method, base URL and route. Wait for the user's explicit choice. Call `confirmation.tool` with its token and `confirm: true` for one call or `confirm: false` for cancellation. Add `always: true` only for an explicit **Confirm always** choice together with `confirm: true`. Never infer permanent approval from a previous confirmation or setup permission. Use `api2mcp approvals list` to inspect saved approvals and `api2mcp approvals revoke APPROVAL_ID` to remove a specific approval at the user's request.
-
-## Diagnose a connection on request
-
-Before completing setup or troubleshooting when `doctor` is already configured, inspect `connection.url` and `connection.doctor_path` in the active catalog. The probe appends the configured path to the base URL's existing path. Compare the resulting GET endpoint with the documented health endpoint for the approved environment. If the settings or documentation are unavailable, or the routes differ, report what could not be verified and ask before changing anything. Treat this local check as configuration evidence only. If the user has authorized a live check, complete the probe and reporting steps below before closing the task. On HTTP 404, suggest checking the base URL, effective path, and whether the health endpoint is deployed in that environment.
-
-For an explicitly authorized live check, verify that the MCP `doctor` description identifies the built-in health GET (“Only on user request, send one health GET”). A catalog may have an unrelated operation named `doctor`. If the description is missing or ambiguous, stop and clarify before calling. Invoke the verified probe once with `{}`. If the probe returns `not_configured`, confirm the documented route and audience, then call `configure_doctor` with the approved path (for example, `{"path":"/status"}`). Activation always uses structured confirmation, including through OpenCode or a tool bridge. When the result includes a pending `confirmation`, display its message in the client’s user dialog, then forward the explicit decision and token to `confirmation.tool` using the flow above. The confirmation applies to saving the route for all profiles. The probe is ready immediately after confirmation. Configuration does not run the probe.
-
-Summarize the environment, outcome, HTTP status when present, and one suggested action in a sentence. For example, “PRE timed out after 30 seconds. Check the VPN from the OpenCode environment.” A 401 suggests checking credentials and a 403 suggests checking access. Neither proves token expiry. Success only covers the health endpoint.
-
-If asked for details, explain the existing `result`, `status`, `elapsed_ms` and `action`. Diagnostic timing ends at response headers or failure. Only repeat the request if the user asks for a fresh check.
 
 ## Optional client registration
 

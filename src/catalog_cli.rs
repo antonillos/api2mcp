@@ -27,9 +27,6 @@ pub enum Command {
         /// Override the REST API base URL
         #[arg(long)]
         base_url: Option<String>,
-        /// Enable MCP connection diagnostics using this health path under the base URL
-        #[arg(long)]
-        doctor_path: Option<String>,
         /// Enable an operation by ID (repeatable)
         #[arg(long)]
         allow: Vec<String>,
@@ -92,7 +89,6 @@ pub fn run(command: Command) -> Result<ExitCode, String> {
             name,
             destination,
             base_url,
-            doctor_path,
             allow,
             token_env,
         } => import(
@@ -100,7 +96,6 @@ pub fn run(command: Command) -> Result<ExitCode, String> {
             name,
             destination,
             base_url,
-            doctor_path,
             &allow,
             token_env.as_deref(),
         ),
@@ -131,7 +126,6 @@ fn import(
     name: String,
     destination: storage::Destination,
     base_url: Option<String>,
-    doctor_path: Option<String>,
     allow: &[String],
     token_env: Option<&str>,
 ) -> Result<ExitCode, String> {
@@ -143,7 +137,7 @@ fn import(
     if count == 0 {
         return Err("No supported operations found".into());
     }
-    prepare_import(&mut catalog, allow, token_env, doctor_path)?;
+    prepare_import(&mut catalog, allow, token_env)?;
     save_import(&path, &mut catalog, managed)?;
     if let Some(name) = token_env {
         report_token_availability(name);
@@ -155,12 +149,8 @@ fn prepare_import(
     catalog: &mut Catalog,
     allow: &[String],
     token_env: Option<&str>,
-    doctor_path: Option<String>,
 ) -> Result<(), &'static str> {
     catalog.select_import(allow)?;
-    if let Some(path) = doctor_path {
-        catalog.set_doctor_path(path)?;
-    }
     if let Some(name) = token_env {
         catalog.set_token_env(name, false)?;
     }

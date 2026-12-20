@@ -17,7 +17,6 @@ use rmcp::{
         },
     },
 };
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[derive(serde::Serialize, schemars::JsonSchema)]
@@ -90,15 +89,8 @@ const MAX_PENDING: usize = 32;
 
 struct Pending {
     expires: Instant,
-    action: PendingAction,
-}
-
-enum PendingAction {
-    Request {
-        operation: usize,
-        request: reqwest::Request,
-    },
-    Doctor(String),
+    operation: usize,
+    request: reqwest::Request,
 }
 
 struct Api {
@@ -107,7 +99,6 @@ struct Api {
     confirmation_tool: String,
     structured: bool,
     source: Source,
-    doctor: Option<Arc<crate::doctor::Activation>>,
 }
 
 impl Api {
@@ -122,7 +113,6 @@ impl Api {
             confirmation_tool: name,
             structured,
             source,
-            doctor: None,
         }
     }
 
@@ -133,19 +123,6 @@ impl Api {
     ) -> Result<CallToolResult, &'static str> {
         let message = confirmation_prompt(&self.server.tools[operation], &request);
         let allow_always = !self.server.tools[operation].require_each_call;
-        self.pending_action(
-            PendingAction::Request { operation, request },
-            message,
-            allow_always,
-        )
-    }
-
-    fn pending_action(
-        &self,
-        action: PendingAction,
-        message: String,
-        allow_always: bool,
-    ) -> Result<CallToolResult, &'static str> {
         let mut random = [0u8; 16];
         getrandom::fill(&mut random).map_err(|_| "Cannot create confirmation")?;
         let token = format!("{:032x}", u128::from_be_bytes(random));
@@ -174,7 +151,8 @@ impl Api {
             token,
             Pending {
                 expires: now + CONFIRMATION_TTL,
-                action,
+                operation,
+                request,
             },
         );
         Ok(result)
@@ -197,19 +175,12 @@ impl Api {
         if !answer.confirm {
             return failure("Request not confirmed");
         };
-        match entry.action {
-            PendingAction::Request { operation, request } => {
-                self.approve(&self.server.tools[operation], request, answer.always)
-                    .await
-            }
-            PendingAction::Doctor(_) if answer.always => {
-                failure("Doctor activation does not support permanent approval")
-            }
-            PendingAction::Doctor(path) => match &self.doctor {
-                Some(doctor) => save_doctor(doctor, path),
-                None => failure("Doctor activation not confirmed"),
-            },
-        }
+        self.approve(
+            &self.server.tools[entry.operation],
+            entry.request,
+            answer.always,
+        )
+        .await
     }
 
     async fn approve(
@@ -229,17 +200,8 @@ impl Api {
         self.execute(op, request).await
     }
 
-    async fn call_doctor_tool(&self, name: &str, args: &Value) -> Option<CallToolResult> {
-        let doctor = self.doctor.as_ref()?;
-        match name {
-            "configure_doctor" => Some(configure_doctor(self, doctor, args)),
-            "doctor" => Some(doctor.run(&self.server, args).await),
-            _ => None,
-        }
-    }
-
     fn has_confirmation_tool(&self) -> bool {
-        self.doctor.is_some() || self.server.tools.iter().any(|op| op.confirm)
+        self.server.tools.iter().any(|op| op.confirm)
     }
 
     fn needs_confirmation(&self, op: &crate::import::Operation) -> bool {
@@ -340,9 +302,6 @@ impl ServerHandler for Api {
             .tools
             .iter()
             .map(|op| {
-                if op.doctor_environment.is_some() {
-                    return crate::doctor::tool();
-                }
                 Tool::new(
                     op.name.clone(),
                     format!("{} {}", op.method, op.path),
@@ -350,16 +309,10 @@ impl ServerHandler for Api {
                 )
             })
             .collect();
-        if self.doctor.is_some() {
-            if !tools.iter().any(|tool| tool.name == "doctor") {
-                tools.push(crate::doctor::tool());
-            }
-            tools.push(crate::doctor::configuration_tool());
-        }
         if self.has_confirmation_tool() {
             let confirmation = Tool::new(
                 self.confirmation_tool.clone(),
-                "Resolve a pending request or doctor activation. Ask the user first and pass their explicit decision.",
+                "Resolve a pending request. Ask the user first and pass their explicit decision.",
                 Arc::new(
                     json!({
                         "type":"object",
@@ -387,9 +340,6 @@ impl ServerHandler for Api {
         if params.name == self.confirmation_tool && self.has_confirmation_tool() {
             return Ok(self.resolve(args).await.into());
         }
-        if let Some(result) = self.call_doctor_tool(&params.name, &args).await {
-            return Ok(result.into());
-        }
         let operation = self
             .server
             .tools
@@ -397,11 +347,6 @@ impl ServerHandler for Api {
             .position(|op| op.name == params.name)
             .ok_or_else(|| ErrorData::invalid_params("Unknown tool", None))?;
         let op = &self.server.tools[operation];
-        if let Some(environment) = &op.doctor_environment {
-            return Ok(crate::doctor::run(&self.server, op, environment, &args)
-                .await
-                .into());
-        }
         let request = match self.server.prepare(op, &args) {
             Ok(request) => request,
             Err(error) => return Ok(failure(error).into()),
@@ -411,32 +356,6 @@ impl ServerHandler for Api {
         }
         Ok(self.confirm(operation, request, context).await.into())
     }
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DoctorConfiguration {
-    path: String,
-    #[serde(default, rename = "structured")]
-    _structured: bool,
-}
-
-fn configure_doctor(api: &Api, doctor: &crate::doctor::Activation, args: &Value) -> CallToolResult {
-    let Ok(DoctorConfiguration { path, .. }) = DoctorConfiguration::deserialize(args) else {
-        return failure("Expected a health path and optional structured flag");
-    };
-    if let Err(error) = doctor.validate_path(&path) {
-        return failure(error);
-    }
-    let prompt = format!("Enable doctor for future health requests to {path} in this catalog?");
-    api.pending_action(PendingAction::Doctor(path), prompt, false)
-        .unwrap_or_else(failure)
-}
-
-fn save_doctor(doctor: &crate::doctor::Activation, path: String) -> CallToolResult {
-    doctor.configure(path).map_or_else(failure, |()| {
-        CallToolResult::structured(json!({"ok":true,"result":"configured"}))
-    })
 }
 
 fn tool_response(
@@ -487,9 +406,7 @@ fn authorize(headers: &axum::http::HeaderMap, expected: &[u8]) -> Result<(), Sta
 
 pub async fn serve(server: Server, args: &Args) -> Result<(), &'static str> {
     let structured = std::env::var("API2MCP_CONFIRMATION").as_deref() == Ok("structured");
-    let doctor = crate::doctor::Activation::from_args(args, &server).map(Arc::new);
-    let mut api = Api::new(Arc::new(server), structured, Source::new(args)?);
-    api.doctor = doctor;
+    let api = Api::new(Arc::new(server), structured, Source::new(args)?);
     if let Some(address) = args.listen {
         return serve_http(api, address, args.mcp_token_env.as_deref().unwrap()).await;
     }
@@ -506,9 +423,11 @@ fn http_router(api: Api, expected: String) -> Router {
     let expected = Arc::new(expected);
     let service = StreamableHttpService::new(
         move || {
-            let mut session = Api::new(api.server.clone(), api.structured, api.source.clone());
-            session.doctor = api.doctor.clone();
-            Ok(session)
+            Ok(Api::new(
+                api.server.clone(),
+                api.structured,
+                api.source.clone(),
+            ))
         },
         LocalSessionManager::default().into(),
         StreamableHttpServerConfig::default().with_json_response(false),

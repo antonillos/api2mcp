@@ -77,10 +77,7 @@ impl Catalog {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        assert_eq!(
-            names,
-            ["health", "doctor", "configure_doctor", "confirm_request"]
-        );
+        assert_eq!(names, ["health"]);
         let denied = send(
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"reset","arguments":{}}}),
         );
@@ -132,6 +129,7 @@ fn profile_restricts_listing_and_direct_invocation() {
     let mut config = catalog.read();
     assert_eq!(config["tools"]["reset"]["enabled"], true);
     config["profiles"] = json!({"reader":["health"]});
+    config["connection"]["doctor_path"] = json!("/status");
     fs::write(&catalog.0, serde_yaml_ng::to_string(&config).unwrap()).unwrap();
     catalog.run("validate", &["--profile", "reader"]);
     catalog.assert_health_only(&["--profile", "reader"]);

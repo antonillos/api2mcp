@@ -15,7 +15,6 @@ use std::collections::BTreeMap;
 
 pub struct Operation {
     pub name: String,
-    pub doctor_environment: Option<String>,
     pub headers: reqwest::header::HeaderMap,
     pub auth: Option<reqwest::header::HeaderValue>,
     pub confirm: bool,
@@ -61,7 +60,6 @@ pub(crate) fn operation(name: &str, method: &str, base: &str, path: &str) -> Res
     }
     Ok(Operation {
         name: name.into(),
-        doctor_environment: None,
         headers: Default::default(),
         auth: None,
         confirm: method != "GET",

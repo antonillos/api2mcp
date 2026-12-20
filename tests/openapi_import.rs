@@ -6,10 +6,6 @@ use std::{
 };
 
 fn import(file: &Path, catalog: &Path) -> Output {
-    import_with_options(file, catalog, &[])
-}
-
-fn import_with_options(file: &Path, catalog: &Path, options: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_api2mcp"))
         .arg("import")
         .arg(file)
@@ -23,7 +19,6 @@ fn import_with_options(file: &Path, catalog: &Path, options: &[&str]) -> Output 
             "--output",
         ])
         .arg(catalog)
-        .args(options)
         .output()
         .unwrap()
 }
@@ -85,7 +80,7 @@ fn openapi_existing_selection_ignores_unselectable_operation_ids() {
         .output()
         .unwrap();
     assert!(validation.status.success(), "{validation:?}");
-    assert_openapi_serves_selection(&catalog, false);
+    assert_openapi_serves_selection(&catalog);
 
     document["paths"]["/other"]["get"]["operationId"] = serde_json::json!("listWidgets");
     fs::write(&file, document.to_string()).unwrap();
@@ -98,43 +93,7 @@ fn openapi_existing_selection_ignores_unselectable_operation_ids() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("Unknown or ambiguous operation"));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn catalog_doctor_is_opt_in_and_returns_a_compact_health_result() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("openapi.json");
-    let catalog = dir.path().join("catalog.json");
-    fs::write(&file, include_str!("openapi-3.0.2.json")).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/api", listener.local_addr().unwrap());
-    let invalid = import_with_options(
-        &file,
-        &catalog,
-        &["--base-url", &url, "--doctor-path", "/../escape"],
-    );
-    assert!(!invalid.status.success());
-    assert!(!catalog.exists());
-    let imported = import_with_options(
-        &file,
-        &catalog,
-        &["--base-url", &url, "--doctor-path", "/status"],
-    );
-    assert!(imported.status.success(), "{imported:?}");
-    let unconfigured = dir.path().join("unconfigured.json");
-    let plain = import_with_options(&file, &unconfigured, &["--base-url", &url]);
-    assert!(plain.status.success(), "{plain:?}");
-    let app = axum::Router::new().route(
-        "/api/status",
-        axum::routing::get(|| async { "private-body" }),
-    );
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    assert_openapi_serves_selection(&catalog, true);
-    let original = fs::read(&unconfigured).unwrap();
-    assert_doctor_activation(&unconfigured, false);
-    fs::write(&unconfigured, original).unwrap();
-    assert_doctor_activation(&unconfigured, true);
-}
-
-fn assert_openapi_serves_selection(catalog: &Path, doctor: bool) {
+fn assert_openapi_serves_selection(catalog: &Path) {
     use serde_json::{Value, json};
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_api2mcp"))
@@ -164,101 +123,6 @@ fn assert_openapi_serves_selection(catalog: &Path, doctor: bool) {
     let list = send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
     let tools = list["result"]["tools"].as_array().unwrap();
     assert!(tools.iter().any(|tool| tool["name"] == "listWidgets"));
-    if doctor {
-        assert!(tools.iter().any(|tool| tool["name"] == "doctor"));
-    }
-    if doctor {
-        let reply = send(
-            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"doctor","arguments":{}}}),
-        );
-        let result = &reply["result"]["structuredContent"];
-        assert_eq!(result["status"], 200, "{reply}");
-        assert_eq!(result["environment"], "widgets");
-        assert_eq!(result["result"], "ok");
-        assert!(!reply.to_string().contains("private-body"));
-    }
-    drop(stdin);
-    assert!(child.wait().unwrap().success());
-}
-
-fn assert_doctor_activation(catalog: &Path, structured: bool) {
-    use serde_json::{Value, json};
-
-    let mut child = Command::new(env!("CARGO_BIN_EXE_api2mcp"))
-        .args(["serve", "--config"])
-        .arg(catalog)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-    let mut send = |message: Value| -> Value {
-        writeln!(stdin, "{message}").unwrap();
-        if message.get("id").is_none() {
-            return Value::Null;
-        }
-        let mut line = String::new();
-        stdout.read_line(&mut line).unwrap();
-        serde_json::from_str(&line).unwrap()
-    };
-    send(
-        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-            "protocolVersion":"2025-06-18","capabilities":{"elicitation":{}},
-            "clientInfo":{"name":"test","version":"1"}
-        }}),
-    );
-    send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
-    let probe = |id| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"doctor","arguments":{}}});
-    let config = |id| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"configure_doctor","arguments":{"path":"/status"}}});
-    let original = fs::read(catalog).unwrap();
-    let result = send(probe(2));
-    assert_eq!(
-        result["result"]["structuredContent"]["result"],
-        "not_configured"
-    );
-    let confirmation = |reply: Value| {
-        assert!(reply.get("method").is_none(), "{reply}");
-        let pending = reply["result"]["structuredContent"]["confirmation"].clone();
-        assert_eq!(pending["allowAlways"], false);
-        assert!(pending["token"].is_string());
-        pending
-    };
-    let resolve = |id, pending: &Value, confirm, always| {
-        json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
-        "params":{"name":pending["tool"],"arguments":{"token":pending["token"],"confirm":confirm,"always":always}}})
-    };
-    let pending = confirmation(send(config(3)));
-    assert_eq!(fs::read(catalog).unwrap(), original);
-    let rejection = send(resolve(10, &pending, false, false));
-    assert_eq!(rejection["result"]["isError"], true, "{rejection}");
-    let replay = send(resolve(11, &pending, true, false));
-    assert_eq!(
-        replay["result"]["structuredContent"]["error"],
-        "Confirmation expired, unknown or already used; call the original tool again"
-    );
-    let pending = confirmation(send(config(12)));
-    let permanent = send(resolve(13, &pending, true, true));
-    assert_eq!(
-        permanent["result"]["structuredContent"]["error"],
-        "Doctor activation does not support permanent approval"
-    );
-    assert_eq!(fs::read(catalog).unwrap(), original);
-    let mut request = config(14);
-    request["params"]["arguments"]["structured"] = json!(structured);
-    let pending = confirmation(send(request));
-    let reply = send(resolve(15, &pending, true, false));
-    assert_eq!(
-        reply["result"]["structuredContent"]["result"], "configured",
-        "{reply}"
-    );
-    let written: Value = serde_json::from_slice(&fs::read(catalog).unwrap()).unwrap();
-    assert_eq!(written["connection"]["doctor_path"], "/status");
-    let result = send(probe(5));
-    assert_eq!(
-        result["result"]["structuredContent"]["status"], 200,
-        "{result}"
-    );
     drop(stdin);
     assert!(child.wait().unwrap().success());
 }
