@@ -239,3 +239,70 @@ fn corrupt_approval_store_prevents_saving_and_sending() {
         "Cannot access saved approvals"
     );
 }
+
+#[test]
+fn once_prompts_for_get_and_reuses_approval_only_in_the_same_environment() {
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    fs::write(
+        home.path().join("spec.json"),
+        json!({
+            "openapi": "3.1.0", "paths": {"/pets": {"get": {"operationId": "listPets"}}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let environment = json!({"url": base, "allow": ["listPets"], "confirmation": "once"});
+    fs::write(
+        home.path().join("catalog.json"),
+        json!({
+            "name": "pets", "spec": "spec.json",
+            "environments": {"staging": environment, "production": environment},
+            "tools": {"listPets": {"method": "GET", "path": "/pets", "enabled": true}},
+            "profiles": {"first": ["listPets"]}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let worker = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(&socket).lines();
+            assert_eq!(lines.next().unwrap().unwrap(), "GET /pets HTTP/1.1");
+            for line in lines {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+        }
+    });
+    let call = |session: &mut Session, name| {
+        session.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":name,"arguments":{}}
+        }))
+    };
+    let mut session = Session::new(&home, false, "first");
+    let staging = call(&mut session, "staging.listPets");
+    let pending = &staging["result"]["structuredContent"]["confirmation"];
+    assert_eq!(pending["allowAlways"], true, "{staging}");
+    assert_eq!(session.resolve(pending)["result"]["_meta"]["status"], 200);
+    assert_eq!(
+        call(&mut session, "staging.listPets")["result"]["_meta"]["status"],
+        200
+    );
+    worker.join().unwrap();
+
+    let production = call(&mut session, "production.listPets");
+    assert_eq!(
+        production["result"]["structuredContent"]["confirmation"]["allowAlways"],
+        true
+    );
+    assert_eq!(list(&home).as_object().unwrap().len(), 1);
+}

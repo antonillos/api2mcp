@@ -27,6 +27,7 @@ dependencies = [
  "clap",
  "getrandom",
  "jsonc-parser",
+ "native-tls",
  "reqwest",
  "rmcp",
  "schemars",

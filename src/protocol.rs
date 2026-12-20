@@ -267,8 +267,12 @@ struct ConfirmationAnswer {
 }
 
 fn confirmation_prompt(op: &crate::import::Operation, request: &reqwest::Request) -> String {
+    let environment = op
+        .environment
+        .as_ref()
+        .map_or_else(String::new, |name| format!("Environment: {name}. "));
     let mut prompt = format!(
-        "Allow {} to send {} to {}{}?",
+        "{environment}Allow {} to send {} to {}{}?",
         op.name,
         op.method,
         request.url().origin().ascii_serialization(),
@@ -469,3 +473,7 @@ async fn serve_http(
 #[cfg(test)]
 #[path = "protocol_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "protocol_https_tests.rs"]
+mod https_tests;

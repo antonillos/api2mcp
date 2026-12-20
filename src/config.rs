@@ -152,7 +152,7 @@ impl ApiSpec {
         Ok(operations)
     }
 
-    fn validate_references(&self) -> Result<(), &'static str> {
+    pub(crate) fn validate_references(&self) -> Result<(), &'static str> {
         if self.keychain.is_some() != self.account.is_some()
             || [&self.keychain, &self.account, &self.token_env]
                 .iter()

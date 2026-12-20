@@ -20,6 +20,12 @@ pub struct Catalog {
     spec: PathBuf,
     #[serde(default)]
     connection: Connection,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "environments"
+    )]
+    environments: BTreeMap<String, Environment>,
     pub tools: BTreeMap<String, Rule>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     profiles: BTreeMap<String, Vec<String>>,
@@ -73,18 +79,77 @@ impl Connection {
         if self.oauth {
             return Err("OAuth is not supported");
         }
-        if self.headers.is_empty() {
-            return Ok(None);
+        header_token(&self.headers)
+    }
+}
+
+fn header_token(headers: &BTreeMap<String, String>) -> Result<Option<String>> {
+    if headers.is_empty() {
+        return Ok(None);
+    }
+    let token = headers
+        .get("Authorization")
+        .filter(|_| headers.len() == 1)
+        .and_then(|v| v.strip_prefix("Bearer {env:"))
+        .and_then(|v| v.strip_suffix('}'))
+        .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
+        .ok_or("Expected only Authorization: Bearer {env:VARIABLE}")?;
+    Ok(Some(token.into()))
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Environment {
+    url: String,
+    allow: Vec<String>,
+    #[serde(default)]
+    confirmation: Confirmation,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    headers: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keychain: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
+}
+
+fn environments<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Environment>, D::Error> {
+    let map = BTreeMap::deserialize(deserializer)?;
+    if map.is_empty() {
+        return Err(serde::de::Error::custom("Expected a named environment"));
+    }
+    Ok(map)
+}
+
+impl Environment {
+    fn validate_url(&self, authenticated: bool) -> Result<()> {
+        let base = import::base_url(&self.url)?;
+        if self.url.contains(['{', '}']) || self.url.chars().any(char::is_whitespace) {
+            return Err("Invalid environment URL");
         }
-        let token = self
-            .headers
-            .get("Authorization")
-            .filter(|_| self.headers.len() == 1)
-            .and_then(|v| v.strip_prefix("Bearer {env:"))
-            .and_then(|v| v.strip_suffix('}'))
-            .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
-            .ok_or("Expected only Authorization: Bearer {env:VARIABLE}")?;
-        Ok(Some(token.into()))
+        if authenticated && base.scheme() != "https" {
+            return Err("Authenticated environments require HTTPS");
+        }
+        Ok(())
+    }
+
+    fn api_spec(&self, file: &Path, ids: Vec<String>) -> Result<ApiSpec> {
+        let token = header_token(&self.headers)?;
+        if token.is_some() && self.keychain.is_some() {
+            return Err("Choose one credential source per environment");
+        }
+        self.validate_url(token.is_some() || self.keychain.is_some())?;
+        let spec = ApiSpec::from_catalog(
+            file.to_owned(),
+            ids,
+            Some(self.url.clone()),
+            token,
+            self.keychain.clone(),
+            self.account.clone(),
+        );
+        spec.validate_references()?;
+        Ok(spec)
     }
 }
 
@@ -112,7 +177,15 @@ pub struct Rule {
 enum Confirmation {
     #[default]
     Auto,
+    Once,
     Required,
+}
+
+impl Confirmation {
+    fn apply(&self, op: &mut Operation) {
+        op.confirm |= !matches!(self, Self::Auto);
+        op.require_each_call |= matches!(self, Self::Required);
+    }
 }
 
 pub(crate) fn valid_name(name: &str) -> bool {
@@ -194,6 +267,7 @@ impl Catalog {
                     ..Default::default()
                 },
                 tools,
+                environments: BTreeMap::new(),
                 profiles: BTreeMap::new(),
             },
             skipped,
@@ -207,14 +281,32 @@ impl Catalog {
 
     fn parse_with_auth_replacement(bytes: &[u8], replace: bool) -> Result<Self> {
         let catalog: Self = serde_yaml_ng::from_slice(bytes).map_err(|_| "Invalid tool catalog")?;
-        if !valid_name(&catalog.name) || catalog.tools.is_empty() {
+        catalog.validate(replace)?;
+        Ok(catalog)
+    }
+
+    fn validate(&self, replace: bool) -> Result<()> {
+        if !valid_name(&self.name) || self.tools.is_empty() {
             return Err("Invalid tool catalog");
         }
         if !replace {
-            catalog.connection.token_env()?;
+            self.connection.token_env()?;
         }
-        catalog.validate_profiles()?;
-        Ok(catalog)
+        self.validate_profiles()?;
+        self.validate_environments()
+    }
+
+    fn validate_environments(&self) -> Result<()> {
+        for (name, env) in &self.environments {
+            if !valid_name(name) || env.allow.iter().any(|id| !self.tools.contains_key(id)) {
+                return Err("Invalid environment name or operation ID");
+            }
+            if env.allow.iter().any(|id| name.len() + 1 + id.len() > 128) {
+                return Err("Qualified tool name exceeds 128 characters");
+            }
+            env.api_spec(&self.spec, Vec::new())?;
+        }
+        Ok(())
     }
 
     fn validate_profiles(&self) -> Result<()> {
@@ -238,6 +330,9 @@ impl Catalog {
         if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
             return Err("Invalid token environment variable name");
         }
+        if !self.environments.is_empty() {
+            return Err("Configure authentication in each named environment");
+        }
         self.connection.validate_token_url()?;
         let c = &mut self.connection;
         c.validate_auth_replacement(replace)?;
@@ -256,7 +351,10 @@ impl Catalog {
         let (mut discovered, _, _) = Self::scan(
             &source,
             self.name.clone(),
-            self.connection.url.clone(),
+            self.connection
+                .url
+                .clone()
+                .or_else(|| self.environments.values().next().map(|env| env.url.clone())),
             &existing,
         )?;
         if discovered.tools.is_empty() {
@@ -295,6 +393,15 @@ impl Catalog {
                 } else {
                     true
                 }
+            });
+        }
+        for (name, env) in &mut self.environments {
+            env.allow.retain(|id| {
+                if revoked.contains(id) {
+                    changes.push(format!("Removed {id} from environment {name}"));
+                    return false;
+                }
+                true
             });
         }
         self.tools = discovered.tools;
@@ -389,16 +496,59 @@ impl Catalog {
     }
 
     pub fn operations(&self, path: &Path, profile: Option<&str>) -> Result<Vec<Operation>, String> {
-        let spec = self.api_spec(self.enabled_ids(profile)?)?;
-        let mut ops = spec.operations(path.parent().unwrap_or(Path::new("")))?;
+        let directory = path.parent().unwrap_or(Path::new(""));
+        let enabled = self.enabled_ids(profile)?;
+        if self.environments.is_empty() {
+            return self.load_operations(directory, self.api_spec(enabled)?);
+        }
+        self.environment_operations(directory, &enabled)
+    }
+
+    fn environment_operations(
+        &self,
+        directory: &Path,
+        enabled: &[String],
+    ) -> Result<Vec<Operation>, String> {
+        let mut tools = Vec::new();
+        for (name, env) in &self.environments {
+            let ids: Vec<_> = enabled
+                .iter()
+                .filter(|id| env.allow.contains(id))
+                .cloned()
+                .collect();
+            if ids.is_empty() {
+                continue;
+            }
+            let spec = env.api_spec(&self.spec, ids)?;
+            let mut ops = self
+                .load_operations(directory, spec)
+                .map_err(|error| format!("Environment {name}: {error}"))?;
+            for op in &mut ops {
+                op.name = format!("{name}.{}", op.name);
+                op.environment = Some(name.clone());
+                env.confirmation.apply(op);
+            }
+            tools.extend(ops);
+        }
+        if tools.is_empty() {
+            return Err("No allowed operations in any environment".into());
+        }
+        Ok(tools)
+    }
+
+    fn load_operations(&self, directory: &Path, spec: ApiSpec) -> Result<Vec<Operation>, String> {
+        let mut ops = spec.operations(directory)?;
         for op in &mut ops {
             let rule = &self.tools[&op.name];
             if rule.method != op.method.as_str() || rule.path != op.path {
                 return Err("Operation changed since import".into());
             }
-            op.require_each_call = matches!(rule.confirmation, Confirmation::Required);
-            op.confirm |= op.require_each_call;
+            rule.confirmation.apply(op);
         }
         Ok(ops)
     }
 }
+
+#[cfg(test)]
+#[path = "catalog_environment_tests.rs"]
+mod environment_tests;

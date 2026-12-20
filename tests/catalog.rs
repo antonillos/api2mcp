@@ -166,6 +166,153 @@ fn interactive_selection_and_cancellation() {
     assert!(!catalog.command("serve").output().unwrap().status.success());
 }
 
+fn reply_from_environment(
+    listener: std::net::TcpListener,
+    environment: &'static str,
+    expected_request: &'static str,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(&socket);
+        let mut request = String::new();
+        reader.read_line(&mut request).unwrap();
+        assert_eq!(request, expected_request);
+        for header in reader.lines() {
+            if header.unwrap().is_empty() {
+                break;
+            }
+        }
+        let length = environment.len();
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n{environment}"
+        )
+        .unwrap();
+    })
+}
+
+#[test]
+fn stdio_routes_environment_tools_to_their_own_connections() {
+    use std::net::TcpListener;
+
+    let directory = tempfile::tempdir().unwrap();
+    let spec = directory.path().join("pets.yaml");
+    fs::write(
+        &spec,
+        r#"openapi: 3.1.0
+info: {title: Pets, version: "1"}
+servers: [{url: 'http://127.0.0.1:1'}]
+paths:
+  /pets/{id}:
+    get:
+      operationId: getPet
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: Pet}}
+  /pets:
+    get:
+      operationId: listPets
+      responses: {'200': {description: Pets}}
+"#,
+    )
+    .unwrap();
+    let catalog = Catalog::import(spec.to_str().unwrap());
+    catalog.run("configure", &["--allow", "getPet", "--allow", "listPets"]);
+    let mut config = catalog.read();
+    let staging = TcpListener::bind("127.0.0.1:0").unwrap();
+    let production = TcpListener::bind("127.0.0.1:0").unwrap();
+    config["environments"] = json!({
+        "staging": {
+            "url": format!("http://{}", staging.local_addr().unwrap()),
+            "allow": ["getPet"],
+        },
+        "production": {
+            "url": format!("http://{}", production.local_addr().unwrap()),
+            "allow": ["listPets"],
+        },
+    });
+    config["profiles"] = json!({"reader": ["getPet", "listPets"]});
+    fs::write(&catalog.0, serde_yaml_ng::to_string(&config).unwrap()).unwrap();
+
+    let mut child = catalog
+        .command("serve")
+        .args(["--profile", "reader"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut send = |message: Value| -> Value {
+        writeln!(stdin, "{message}").unwrap();
+        if message.get("id").is_none() {
+            return Value::Null;
+        }
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    send(
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}
+        }}),
+    );
+    send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let list = send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
+    let mut names: Vec<_> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["production.listPets", "staging.getPet"]);
+
+    let mut call = |id, name, arguments| {
+        send(
+            json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
+                "name":name,"arguments":arguments
+            }}),
+        )
+    };
+    let staging_worker = reply_from_environment(
+        staging.try_clone().unwrap(),
+        "staging",
+        "GET /pets/42 HTTP/1.1\r\n",
+    );
+    let production_worker = reply_from_environment(
+        production.try_clone().unwrap(),
+        "production",
+        "GET /pets HTTP/1.1\r\n",
+    );
+    let staging_result = call(3, "staging.getPet", json!({"id":"42"}));
+    assert_eq!(
+        staging_result["result"]["content"],
+        json!([{"type":"text","text":"staging"}])
+    );
+    let production_result = call(4, "production.listPets", json!({}));
+    assert_eq!(
+        production_result["result"]["content"],
+        json!([{"type":"text","text":"production"}])
+    );
+    staging_worker.join().unwrap();
+    production_worker.join().unwrap();
+
+    for (id, name) in [(5, "unknown.getPet"), (6, "production.getPet")] {
+        let denied = call(id, name, json!({"id":"42"}));
+        assert_eq!(denied["error"]["code"], -32602, "{denied}");
+    }
+    for listener in [staging, production] {
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
 #[test]
 fn validate_resolves_references_and_rejects_route_changes() {
     let catalog = Catalog::import("examples/pets.yaml");

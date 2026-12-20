@@ -40,6 +40,7 @@ impl Source {
         Grant {
             source: self.clone(),
             operation: op.name.clone(),
+            environment: op.environment.clone(),
             method: op.method.to_string(),
             base: op.base.to_string(),
             route: op.path.clone(),
@@ -52,6 +53,8 @@ impl Source {
 pub struct Grant {
     source: Source,
     operation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    environment: Option<String>,
     method: String,
     base: String,
     route: String,
@@ -169,3 +172,7 @@ fn lock_store(dir: &Path) -> Result<fs::File> {
     lock.lock().map_err(|_| ERROR)?;
     Ok(lock)
 }
+
+#[cfg(test)]
+#[path = "approval_tests.rs"]
+mod tests;

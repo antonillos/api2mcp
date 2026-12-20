@@ -125,7 +125,43 @@ profiles:
 
 For `serve --config`, set the REST bearer credential with `connection.headers.Authorization` as shown above. Put the token in the server process environment as `USER_TOKEN`. The direct-definition `--token-env` flag does not apply to a catalog. Use `keychain` and `account` under `connection` for macOS Keychain. Authenticated catalogs require an explicit HTTPS URL. Validation resolves credentials locally without making an API request.
 
-When profiles exist, pass `--profile reader` to both `validate` and `serve`. Each server instance exposes the intersection of enabled tools and its profile. Use separate instances and MCP tokens for distinct audiences. A client cannot switch profiles. Unknown profiles, empty selections and changes to a selected method or path block startup. Use update to review API changes. Tool IDs in a single catalog are unprefixed.
+When profiles exist, pass `--profile reader` to both `validate` and `serve`. Each server instance exposes the intersection of enabled tools and its profile. Use separate instances and MCP tokens for distinct audiences. A client cannot switch profiles. Unknown profiles, empty selections and changes to a selected method or path block startup. Use update to review API changes. Catalogs with a single `connection` expose unprefixed tool names.
+
+### Choose a REST environment in MCP
+
+Add `environments` to a catalog to expose different operations for each destination through one MCP registration. This example assumes `pets-api.yaml` defines both `getPet` and `deletePet`.
+
+```yaml
+name: pets
+spec: pets-api.yaml
+environments:
+  staging:
+    url: https://pets-staging.example.com
+    headers:
+      Authorization: Bearer {env:PETS_STAGING_TOKEN}
+    allow: [getPet, deletePet]
+  production:
+    url: https://pets.example.com
+    confirmation: required
+    headers:
+      Authorization: Bearer {env:PETS_PRODUCTION_TOKEN}
+    allow: [getPet]
+tools:
+  getPet:
+    method: GET
+    path: /pets/{id}
+    enabled: true
+  deletePet:
+    method: DELETE
+    path: /pets/{id}
+    enabled: true
+```
+
+Ask the agent to “Get pet 42 from staging” to select `staging.getPet`, or “Get pet 42 from production” to select `production.getPet`. The destination is part of the tool name on each call. There is no session-wide switch. In the example only staging exposes `deletePet`.
+
+Each environment needs an explicit base URL and its own `allow` list. A tool is exposed only when it is on that list, enabled in the catalog and included in the active profile when profiles are configured. Every client of the server can discover and invoke the tools exposed by that instance, subject to the configured confirmation rules. Configure environment credentials in the corresponding block. The legacy `connection` does not supply a default destination or credential for named environments. Run `validate` and restart the MCP server after editing the catalog.
+
+Set `confirmation: required` on an environment to require a fresh confirmation for every call to that environment, including GET. The default, `auto`, prompts for mutating requests unless an approval for that tool already exists. Set `confirmation: once` on an environment or tool to prompt even for GET and offer **Confirm always**. **Confirm** permits only the current request. **Confirm always** saves approval for that tool in the current environment. If either the environment or tool uses `required`, every call needs a fresh confirmation. Prompts show the environment, HTTP method and destination before the REST request is sent. Cancel to stop the pending request.
 
 ### Update a catalog
 
@@ -147,7 +183,7 @@ Update reads the local definition without resolving credentials or contacting th
 | Same ID with a different method or path | Disabled, removed from profiles | Preserved |
 | Removed ID | Deleted from the catalog and profiles | Deleted |
 
-A rename counts as removal and addition. A profile that loses its last tool stays empty and grants no access. Review new and changed tools with `list`, replace the selection with `configure`, then edit profile memberships as needed. Pass `--profile NAME` to validate each profile before restarting its server.
+A rename counts as removal and addition. Update also removes deleted operations and operations with changed methods or paths from each environment’s `allow` list. Empty environment allow lists and empty profiles grant no access. Review new and changed tools with `list`, replace the selection with `configure`, then edit profile memberships as needed. Pass `--profile NAME` to validate each profile before restarting its server.
 
 Preview and unchanged updates leave the file untouched. Applying changes atomically replaces the file and discards YAML comments. Invalid definitions, ambiguous IDs and definitions without supported operations abort the update. If an existing ID becomes unsupported, the update stops to preserve its rules. New unsupported operations are skipped.
 
@@ -281,7 +317,7 @@ Pass `--token-env API_TOKEN` to read the token from the server environment, or `
 
 Each API has its own credential. All authenticated tools within that API must share one HTTPS origin. Use a reviewed base URL. Keep secrets out of definitions, URLs and command arguments. The server masks literal token matches in successful responses, but an API can still return sensitive or transformed data to the client.
 
-Run `cargo test` for local stdio and loopback HTTP tests.
+Run `cargo test` for local stdio and loopback HTTP and HTTPS tests. The HTTPS test uses the `openssl` command to generate temporary test certificates and keys.
 
 ## Quality checks
 

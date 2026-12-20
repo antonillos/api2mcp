@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 
 pub struct Operation {
     pub name: String,
+    pub environment: Option<String>,
     pub headers: reqwest::header::HeaderMap,
     pub auth: Option<reqwest::header::HeaderValue>,
     pub confirm: bool,
@@ -36,7 +37,7 @@ fn valid_tool_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 
-fn base_url(base: &str) -> Result<Url> {
+pub(crate) fn base_url(base: &str) -> Result<Url> {
     let base = Url::parse(base).map_err(|_| "Expected absolute base URL")?;
     if !matches!(base.scheme(), "https" | "http")
         || !base.username().is_empty()
@@ -60,6 +61,7 @@ pub(crate) fn operation(name: &str, method: &str, base: &str, path: &str) -> Res
     }
     Ok(Operation {
         name: name.into(),
+        environment: None,
         headers: Default::default(),
         auth: None,
         confirm: method != "GET",
