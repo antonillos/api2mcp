@@ -11,7 +11,12 @@ fn legacy_dotted_approval_does_not_authorize_an_identically_named_environment_to
         ..Default::default()
     })
     .unwrap();
-    let path = directory.path().join("grants.json");
+    let path = directory
+        .path()
+        .join("api2mcp")
+        .join("approvals")
+        .join("grants.json");
+    crate::storage::prepare(&path).unwrap();
     let stored = json!({
         "legacy-id": {
             "source": source,
